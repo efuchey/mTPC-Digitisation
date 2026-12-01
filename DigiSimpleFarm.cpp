@@ -13,6 +13,7 @@
 #include <string>
 #include <TString.h>
 #include <TObjArray.h>
+#include <TObjString.h>
 #include <TCanvas.h>
 #include <vector>
 #include <algorithm>
@@ -33,7 +34,7 @@ using namespace std;
 //==============================================================================
 // FUNCTIONS
 vector<Double_t> CalcCharge(Double_t Edep, Double_t PathLength);
-Double_t ZtoGEM(Double_t zpos);
+Double_t ZtoGEM(Double_t zpos, Int_t planeid);
 
 
 //==============================================================================
@@ -59,22 +60,22 @@ void DigiSimpleFarm(const char* filelist, const char* outpath, const Int_t Neven
   // int id = atoi(str.c_str());
   // cout << "testing id " << id << endl;
   // Int_t EvStart=id;
-  Double_t POIEnergyDeposit[10][20][120];//Energy deposit due to "Primaries" ()
-  Double_t TotalEnergyDeposit[10][20][120];
-  //Int_t PID_poihit[10][20][120];//PID of largest energy deposit
-  Double_t TotalTime_poihit[10][20][120];
-  Double_t ZtoGEM_poihit[10][20][120];
-  Double_t x_poihit[10][20][120];
-  Double_t y_poihit[10][20][120];
-  Double_t z_poihit[10][20][120];
-  Int_t PID_hiedephit[10][20][120];//PID of largest energy deposit
-  Double_t TotalTime_hiedephit[10][20][120];
-  Double_t ZtoGEM_hiedephit[10][20][120];
-  Double_t x_hiedephit[10][20][120];
-  Double_t y_hiedephit[10][20][120];
-  Double_t z_hiedephit[10][20][120];
-  Double_t hiedephit[10][20][120];
-  //Double_t ADCSamples[10][20][120][];
+  Double_t POIEnergyDeposit[nPlanes][nRings][nPads];//Energy deposit due to "Primaries" ()
+  Double_t TotalEnergyDeposit[nPlanes][nRings][nPads];
+  //Int_t PID_poihit[nPlanes][nRings][nPads];//PID of largest energy deposit
+  Double_t TotalTime_poihit[nPlanes][nRings][nPads];
+  Double_t ZtoGEM_poihit[nPlanes][nRings][nPads];
+  Double_t x_poihit[nPlanes][nRings][nPads];
+  Double_t y_poihit[nPlanes][nRings][nPads];
+  Double_t z_poihit[nPlanes][nRings][nPads];
+  Int_t PID_hiedephit[nPlanes][nRings][nPads];//PID of largest energy deposit
+  Double_t TotalTime_hiedephit[nPlanes][nRings][nPads];
+  Double_t ZtoGEM_hiedephit[nPlanes][nRings][nPads];
+  Double_t x_hiedephit[nPlanes][nRings][nPads];
+  Double_t y_hiedephit[nPlanes][nRings][nPads];
+  Double_t z_hiedephit[nPlanes][nRings][nPads];
+  Double_t hiedephit[nPlanes][nRings][nPads];
+  //Double_t ADCSamples[nPlanes][nRings][nPads][];
   Int_t n_memset_int = nPads_mTPC*sizeof(Int_t);
   Int_t n_memset_double = nPads_mTPC*sizeof(Double_t);
 
@@ -358,16 +359,16 @@ void DigiSimpleFarm(const char* filelist, const char* outpath, const Int_t Neven
       hity =  (*(T_poi->SBS_mTPC_hit_yhitg))[hitinc];
       hitz =  (*(T_poi->SBS_mTPC_hit_zhitg))[hitinc];
       
-      GetPadLoadedSuperQuick(hitx*1000.0,
+      if (!GetPadLoadedSuperQuick(hitx*1000.0,
 			     hity*1000.0,
 			     hitz*1000.0,
 			     planeid,
 			     ringid,
-			     padid);
+			     padid)) continue;
       
       HitTime = (*(T_poi->SBS_mTPC_hit_tavg))[hitinc];
       // ztogem must be in cm since diff coeffs in cm
-      ztogem =  ZtoGEM(hitz*1000.0); // convert argument, from g4, to mm for fncn, return is mm
+      ztogem =  ZtoGEM(hitz*1000.0, planeid); // convert argument, from g4, to mm for fncn, return is mm
       ztogem = ztogem/10.0; // convert to cm
       drifttime = (ztogem*10000.0)/DriftVelocity;// convert z to gem from cm to um, result will be ns
       TotalTime = HitTime+drifttime;
@@ -410,16 +411,16 @@ void DigiSimpleFarm(const char* filelist, const char* outpath, const Int_t Neven
 	hity =  (*(T_pqe->SBS_mTPC_hit_yhitg))[hitinc];
 	hitz =  (*(T_pqe->SBS_mTPC_hit_zhitg))[hitinc];
       
-	GetPadLoadedSuperQuick(hitx*1000.0,
+	if (!GetPadLoadedSuperQuick(hitx*1000.0,
 			       hity*1000.0,
 			       hitz*1000.0,
 			       planeid,
 			       ringid,
-			       padid);
+			       padid)) continue;
 	
 	HitTime = (*(T_pqe->SBS_mTPC_hit_tavg))[hitinc];
 	// ztogem must be in cm since diff coeffs in cm
-	ztogem =  ZtoGEM(hitz*1000.0); // convert argument, from g4, to mm for fncn, return is mm
+	ztogem =  ZtoGEM(hitz*1000.0, planeid); // convert argument, from g4, to mm for fncn, return is mm
 	ztogem = ztogem/10.0; // convert to cm
 	drifttime = (ztogem*10000.0)/DriftVelocity;// convert z to gem from cm to um, result will be ns
 	TotalTime = acctime0+HitTime+drifttime;
@@ -453,16 +454,16 @@ void DigiSimpleFarm(const char* filelist, const char* outpath, const Int_t Neven
 	hity =  (*(T_pip->SBS_mTPC_hit_yhitg))[hitinc];
 	hitz =  (*(T_pip->SBS_mTPC_hit_zhitg))[hitinc];
       
-	GetPadLoadedSuperQuick(hitx*1000.0,
+	if (!GetPadLoadedSuperQuick(hitx*1000.0,
 			       hity*1000.0,
 			       hitz*1000.0,
 			       planeid,
 			       ringid,
-			       padid);
+			       padid)) continue;
       
 	HitTime = (*(T_pip->SBS_mTPC_hit_tavg))[hitinc];
 	// ztogem must be in cm since diff coeffs in cm
-	ztogem =  ZtoGEM(hitz*1000.0); // convert argument, from g4, to mm for fncn, return is mm
+	ztogem =  ZtoGEM(hitz*1000.0, planeid); // convert argument, from g4, to mm for fncn, return is mm
 	ztogem = ztogem/10.0; // convert to cm
 	drifttime = (ztogem*10000.0)/DriftVelocity;// convert z to gem from cm to um, result will be ns
 	TotalTime = acctime0+HitTime+drifttime;
@@ -496,16 +497,16 @@ void DigiSimpleFarm(const char* filelist, const char* outpath, const Int_t Neven
 	hity =  (*(T_pim->SBS_mTPC_hit_yhitg))[hitinc];
 	hitz =  (*(T_pim->SBS_mTPC_hit_zhitg))[hitinc];
       
-	GetPadLoadedSuperQuick(hitx*1000.0,
+	if (!GetPadLoadedSuperQuick(hitx*1000.0,
 			       hity*1000.0,
 			       hitz*1000.0,
 			       planeid,
 			       ringid,
-			       padid);
+			       padid)) continue;
       
 	HitTime = (*(T_pim->SBS_mTPC_hit_tavg))[hitinc];
 	// ztogem must be in cm since diff coeffs in cm
-	ztogem =  ZtoGEM(hitz*1000.0); // convert argument, from g4, to mm for fncn, return is mm
+	ztogem =  ZtoGEM(hitz*1000.0, planeid); // convert argument, from g4, to mm for fncn, return is mm
 	ztogem = ztogem/10.0; // convert to cm
 	drifttime = (ztogem*10000.0)/DriftVelocity;// convert z to gem from cm to um, result will be ns
 	TotalTime = acctime0+HitTime+drifttime;
@@ -539,14 +540,14 @@ void DigiSimpleFarm(const char* filelist, const char* outpath, const Int_t Neven
       hitx = hitr*cos(hitphi);
       hity = hitr*sin(hitphi);
       
-      GetPadLoadedSuperQuick(hitx*1000.0,
+      if (!GetPadLoadedSuperQuick(hitx*1000.0,
 			     hity*1000.0,
 			     hitz*1000.0,
 			     planeid,
 			     ringid,
-			     padid);
+			     padid)) continue;
       
-      ztogem =  ZtoGEM(hitz*1000.0); // convert argument, from g4, to mm for fncn, return is mm
+      ztogem =  ZtoGEM(hitz*1000.0, planeid); // convert argument, from g4, to mm for fncn, return is mm
       ztogem = ztogem/10.0; // convert to cm
       drifttime = (ztogem*10000.0)/DriftVelocity;
       TotalTime = acctime0+drifttime;
@@ -666,33 +667,11 @@ void DigiSimpleFarm(const char* filelist, const char* outpath, const Int_t Neven
   }
   
   
-  Double_t ZtoGEM(Double_t zpos){ // it is input in mm, m from g4 multiplied by 1000
-    
-    Double_t DistanceToGEM = -999.0;
-    if(zpos>=-250.0 && zpos<=-200.0)
-      DistanceToGEM = fabs(zpos - (-250.0));
-    if(zpos>-200.0 && zpos<=-150.0)
-      DistanceToGEM = fabs(zpos - (-150.0));
-    if(zpos>-150.0 && zpos<=-100.0)
-      DistanceToGEM = fabs(zpos - (-150.0));
-    if(zpos>-100.0 && zpos<=-50.0)
-      DistanceToGEM = fabs(zpos - (-50.0));
-    if(zpos>-50.0 && zpos<=0.0)
-      DistanceToGEM = fabs(zpos - (-50.0));
-    if(zpos>0.0 && zpos<=50.0)
-      DistanceToGEM = fabs(zpos - (50.0));
-    if(zpos>50.0 && zpos<=100.0)
-      DistanceToGEM = fabs(zpos - (50.0));
-    if(zpos>100.0 && zpos<=150.0)
-      DistanceToGEM = fabs(zpos - (150.0));
-    if(zpos>150.0 && zpos<=200.0)
-      DistanceToGEM = fabs(zpos - (150.0));
-    if(zpos>200.0 && zpos<=250.0)
-      DistanceToGEM = fabs(zpos - (250.0));
-    
-    return DistanceToGEM; // it is in mm
+  Double_t ZtoGEM(Double_t zpos, Int_t planeid) {
+    // Mapping already checked the active volume; return distance in mm.
+    return std::abs(zpos - ReadoutZ[planeid]);
   }
-  
+
   // incCell 0 Z of readout is -0.24987;
   // incCell 1 Z of readout is -0.15013;
   // incCell 2 Z of readout is -0.14987;
