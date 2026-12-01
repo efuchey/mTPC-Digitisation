@@ -60,6 +60,7 @@ void DigiSimpleFarm(const char* filelist, const char* outpath, const Int_t Neven
   // int id = atoi(str.c_str());
   // cout << "testing id " << id << endl;
   // Int_t EvStart=id;
+  // Accumulate in G4SBS GeV; export total_edep in eV.
   Double_t POIEnergyDeposit[nPlanes][nRings][nPads];//Energy deposit due to "Primaries" ()
   Double_t TotalEnergyDeposit[nPlanes][nRings][nPads];
   //Int_t PID_poihit[nPlanes][nRings][nPads];//PID of largest energy deposit
@@ -532,7 +533,7 @@ void DigiSimpleFarm(const char* filelist, const char* outpath, const Int_t Neven
     nbeambkgdhits_gen = RandomVar.Poisson(h1_mTPChits_Z_electrons->Integral());
     for(Int_t ev_beam=0; ev_beam<nbeambkgdhits_gen; ev_beam++){
       acctime0 = RandomVar.Uniform(-1000.0, 1000.0);
-      edep = h1_mTPChits_E_electrons->GetRandom();
+      edep = h1_mTPChits_E_electrons->GetRandom()*1.e-9; // eV histogram -> GeV
       hitz = h1_mTPChits_Z_electrons->GetRandom();
       binz = h2D_mTPChits_RvZ_electrons->GetXaxis()->FindBin(hitz);
       hitr = h1_mTPChits_R_electrons[binz-1]->GetRandom();
@@ -571,7 +572,7 @@ void DigiSimpleFarm(const char* filelist, const char* outpath, const Int_t Neven
 		       << right << 2212 << "\t"
 		       << right << POIEnergyDeposit[i][j][k]/TotalEnergyDeposit[i][j][k] << "\t"
 	      // << right << energydepositedbyhit  << "\t"
-		       << right << TotalEnergyDeposit[i][j][k]  << "\t"
+		       << right << TotalEnergyDeposit[i][j][k]*1.e9 << "\t"
 		       << right << x_poihit[i][j][k] << "\t"
 		       << right << y_poihit[i][j][k] << "\t"
 		       << right << z_poihit[i][j][k] << "\t"
@@ -585,7 +586,7 @@ void DigiSimpleFarm(const char* filelist, const char* outpath, const Int_t Neven
 		       << right << PID_hiedephit[i][j][k] << "\t"
 		       << right << POIEnergyDeposit[i][j][k]/TotalEnergyDeposit[i][j][k] << "\t"
 	      // << right << energydepositedbyhit  << "\t"
-		       << right << TotalEnergyDeposit[i][j][k]  << "\t"
+		       << right << TotalEnergyDeposit[i][j][k]*1.e9 << "\t"
 		       << right << x_hiedephit[i][j][k] << "\t"
 		       << right << y_hiedephit[i][j][k] << "\t"
 		       << right << z_hiedephit[i][j][k] << "\t"

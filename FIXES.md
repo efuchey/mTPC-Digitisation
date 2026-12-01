@@ -20,3 +20,10 @@ Validation: exhaustive pad-centre/plane mapping and boundaries against the actua
 - The accidental hit mean is now the full physical R-z map integral. For the inspected H2 map this is 20375.114 hits/2 us, versus 9410.626 from the old truncated projection; these are hit counts, not electron-track counts. Empty z bins have zero selection probability.
 
 Validation: execute the actual production projection block on an asymmetric synthetic ROOT histogram and the saved H2 beam map; check axes, each conditional integral and total normalization. Full producer syntax passes. No merged sample regenerated.
+
+## 3. Common energy units
+
+- Keep all accumulators and largest-deposit comparisons in GeV, matching G4SBS MC hits. Convert sampled beam-histogram eV to GeV before either operation.
+- Convert the total energy to eV on both output paths, matching the documented text schema. POI/total is dimensionless and uses consistent units. Signal pT remains GeV/c; no momentum rescaling was needed in the producer.
+
+Validation: production conversion/output expressions evaluated for a 2 keV signal plus 1 keV beam deposit: total 3000 eV, POI fraction 2/3, signal remains the larger deposit. Full producer syntax passes. Original mixed-unit text cannot be repaired by one scale factor and is unchanged.
