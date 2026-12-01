@@ -43,3 +43,7 @@ OUT_DIR_WORK=/w/halla-scshelf2102/tdis/shujie/merged_sample_test/regenerated ./F
 ```
 
 The legacy model still integrates a pad over the accidental window and has limited truth fields. Readout gating, time-resolved pulse merging, contributor sidecars, background-rate retuning and a new production sample are separate follow-up work.
+
+## 5. Independent pi- input index (found during regeneration)
+
+The pi- loop called T_pim->GetEntry(ipip_global), despite incrementing and checking ipim_global. This repeated one pi- entry within a merged event and advanced with the pi+ rate. Use ipim_global for the pi- read, independently of pi+ and proton indices. A regression executes the actual chain-read expressions with deliberately different counters and verifies sequential pi- reads. Producer syntax passes. The first generated trial at 0b94485 is retained as superseded and must not be used as the final corrected benchmark; regenerate with this correction.

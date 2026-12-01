@@ -492,7 +492,7 @@ void DigiSimpleFarm(const char* filelist, const char* outpath, const Int_t Neven
 	cout << " POI Evt: " << ev_poi << " global pi- index beyond total number of available pi-: rolling back index to 0" << endl;
 	ipim_global = 0;
       }
-      T_pim->GetEntry(ipip_global);
+      T_pim->GetEntry(ipim_global);
       acctime0 = RandomVar.Uniform(-1000., 1000.);
       for(int hitinc = 0; hitinc<T_pim->SBS_mTPC_hit_nhits; hitinc++){
       
