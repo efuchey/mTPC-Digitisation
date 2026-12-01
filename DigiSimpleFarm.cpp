@@ -87,9 +87,9 @@ void DigiSimpleFarm(const char* filelist, const char* outpath, const Int_t Neven
   TChain *C_pip = new TChain("T");
   TChain *C_pim = new TChain("T");
   TFile* f_beam;
-  Int_t nprotons_avg;
-  Int_t npiplus_avg;
-  Int_t npiminus_avg;
+  Int_t nprotons_avg = 0;
+  Int_t npiplus_avg = 0;
+  Int_t npiminus_avg = 0;
   TH2D* h2D_mTPChits_EvR_electrons;
   TH2D* h2D_mTPChits_RvZ_electrons;
   TH1D* h1_mTPChits_E_electrons;
@@ -141,7 +141,7 @@ void DigiSimpleFarm(const char* filelist, const char* outpath, const Int_t Neven
     }
   }
   
-  while( currentline.ReadLine( configfile ) && !currentline.BeginsWith("end_config_files") ){
+  while( currentline.ReadLine( configfile ) && !currentline.BeginsWith("end_config_file") ){
     if( !currentline.BeginsWith("#") ){
       TObjArray *tokens = currentline.Tokenize(" ");
 
@@ -162,7 +162,7 @@ void DigiSimpleFarm(const char* filelist, const char* outpath, const Int_t Neven
 	
 	if( skey == "npiminus_pertdisevent" ){
 	  TString stemp = ( (TObjString*) (*tokens)[1] )->GetString();
-	  npiplus_avg = stemp.Atoi();
+	  npiminus_avg = stemp.Atoi();
 	}
 	
       }

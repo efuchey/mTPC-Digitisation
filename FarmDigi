@@ -6,66 +6,18 @@
 #PBS -l walltime=400:00:00
 
 
-NEVENTS=1000
-FIRSTEV=0
-
-if [[ "$#" -lt 1 ]]; then
-    echo -e "\n--!--\n provide at least input file!!!"
-    echo -e " You may also provide number of events and first event\n"
-    exit;
+# Usage: OUT_DIR_WORK=/your/output FarmDigi runlist.txt [events [first_event]]
+if (( $# < 1 || $# > 3 )); then
+    echo "Usage: OUT_DIR_WORK=/your/output $0 runlist.txt [events [first_event]]" >&2
+    exit 2
 fi
-
+NEVENTS=${2:-1000}
+FIRSTEV=${3:-0}
+SIMDIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+IN_DIR_WORK=${IN_DIR_WORK:-$SIMDIR}
+: "${OUT_DIR_WORK:?Set OUT_DIR_WORK to your output directory}"
 INFILE=$1
-
-if [[ "$#" -gt 2 ]]; then
-    NEVENTS=$2
-fi
-
-if [[ "$#" -gt 2 ]]; then
-    FIRSTEV=$3
-fi
-
-echo  "reading "$INFILE" to FarmDigi"
-echo  "processing "$NEVENTS" events, starting with event "$FIRSTEV
-
-#cd ${BATCH_DIR}
-
-# set executable directory
-export SIMDIR=/work/halla/tdis/efuchey/mTPC-Digitisation
-
-# Set up the directories:
-# directory in which input config file is located
-export IN_DIR_WORK=/work/halla/tdis/efuchey/mTPC-Digitisation
-# directory in which we want the output file
-export OUT_DIR_WORK=/volatile/halla/sbs/efuchey/mTPCdig_out
-
-echo "Work input directory is "$IN_DIR_WORK
-echo "Work output directory is "$OUT_DIR_WORK
-
-# Make temporary directories etc
-#set tempdirfile = $TEMPDIR/$RUNNUMBER
-#mkdir -p $tempdirfile
-
-#set SimFileName = "g4sbsout_EPCEvents_$RUNNUMBER.root"
-
-#cp ${IN_DIR_WORK}/$SimFileName ${tempdirfile}/
-
-#set SimFile = "${tempdirfile}/$SimFileName"
-#echo "sim file $SimFile"
-#set SimFileRoot = "${tempdirfile}/g4sbsout_EPCEvents_$RUNNUMBER"
-#echo "sim file for root $SimFileRoot"
-
-cd $SIMDIR
-root -b -q 'DigiSimpleFarm.cpp("'$IN_DIR_WORK'/'$INFILE'", "'$OUT_DIR_WORK'", '$NEVENTS', '$FIRSTEV')'
-#root -b -q 'FarmDigiChargeShare.cpp('$RUNNUMBER')'
-
-# Tidy up
-#cd ${BATCH_DIR}
-#cd ${SimDir}
-
-#set OutFileName = "${tempdirfile}/g4sbsout_EPCEvents_$RUNNUMBER.txt"
-
-#cp $OutFileName ${OUT_DIR_WORK}/
-#rm -f $SimFile
-#rm -rf $OutFileName
-#rm -rf ${tempdirfile}
+[[ "$INFILE" = /* ]] || INFILE="$IN_DIR_WORK/$INFILE"
+mkdir -p "$OUT_DIR_WORK"
+cd "$SIMDIR" || exit 1
+exec root -b -q "DigiSimpleFarm.cpp(\"$INFILE\", \"$OUT_DIR_WORK\", $NEVENTS, $FIRSTEV)"

@@ -27,3 +27,19 @@ Validation: execute the actual production projection block on an asymmetric synt
 - Convert the total energy to eV on both output paths, matching the documented text schema. POI/total is dimensionless and uses consistent units. Signal pT remains GeV/c; no momentum rescaling was needed in the producer.
 
 Validation: production conversion/output expressions evaluated for a 2 keV signal plus 1 keV beam deposit: total 3000 eV, POI fraction 2/3, signal remains the larger deposit. Full producer syntax passes. Original mixed-unit text cannot be repaired by one scale factor and is unchanged.
+
+## 4. Background configuration and launcher
+
+- Initialize all three Poisson means to zero; assign npiminus_pertdisevent to npiminus_avg, leaving the pi+ mean intact. Honor the runlists' end_config_file marker.
+- Fix the D2 pi- key spelling and move the pi- job-0 ROOT input out of the pi+ section into its proper stream. Existing numerical rate choices are preserved: H2 340/142/60 and D2 480/72/60 for p/pi+/pi-; no physics-rate retuning is inferred from the slides.
+- FarmDigi now accepts an event count with two arguments, resolves the producer directory from its own location, and requires OUT_DIR_WORK explicitly instead of defaulting to another user's output directory. IN_DIR_WORK remains an optional override; default event count/first index are 1000/0.
+
+Validation: execute the actual production parser on both runlists and an end-marker fixture; check all stream placements. A stub root executable verifies launcher argument forwarding for 1/2/3 arguments and refusal without an explicit output directory. Bash and producer syntax pass. No scheduler submission or ROOT digitisation run.
+
+Example for a later, separately requested generation:
+
+```sh
+OUT_DIR_WORK=/w/halla-scshelf2102/tdis/shujie/merged_sample_test/regenerated ./FarmDigi tdis_h2_runlist.txt 10000 0
+```
+
+The legacy model still integrates a pad over the accidental window and has limited truth fields. Readout gating, time-resolved pulse merging, contributor sidecars, background-rate retuning and a new production sample are separate follow-up work.

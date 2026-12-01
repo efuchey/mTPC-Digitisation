@@ -128,9 +128,10 @@ end_elastic_files
 /volatile/halla/sbs/efuchey/tdis_d2_pip_mtpc_4.7T_20260930/tdis_d2_pip_mtpc_4.7T_job_7.root
 /volatile/halla/sbs/efuchey/tdis_d2_pip_mtpc_4.7T_20260930/tdis_d2_pip_mtpc_4.7T_job_8.root
 /volatile/halla/sbs/efuchey/tdis_d2_pip_mtpc_4.7T_20260930/tdis_d2_pip_mtpc_4.7T_job_9.root
-/volatile/halla/sbs/efuchey/tdis_d2_pim_mtpc_4.7T_20260930/tdis_d2_pim_mtpc_4.7T_job_0.root
 
 end_piplus_files
+
+/volatile/halla/sbs/efuchey/tdis_d2_pim_mtpc_4.7T_20260930/tdis_d2_pim_mtpc_4.7T_job_0.root
 
 /volatile/halla/sbs/efuchey/tdis_d2_pim_mtpc_4.7T_20260930/tdis_d2_pim_mtpc_4.7T_job_10.root
 /volatile/halla/sbs/efuchey/tdis_d2_pim_mtpc_4.7T_20260930/tdis_d2_pim_mtpc_4.7T_job_11.root
@@ -161,6 +162,6 @@ end_beambkgd_files
 ## number of protons/pi+/pi-
 nprotons_pertdisevent 480
 npiplus_pertdisevent 72
-piminus_pertdisevent 60
+npiminus_pertdisevent 60
 
 end_config_file
