@@ -12,3 +12,11 @@ Full original inspection and regression outputs: `/w/halla-scshelf2102/tdis/shuj
 - The legacy vector mapper delegates to the same analytic mapping. Update the polygon generator to the same counts and alternating stagger. Existing external pad ROOT files must be regenerated before use; the charge-sharing producer is not validated end to end here.
 
 Validation: exhaustive pad-centre/plane mapping and boundaries against the actual TDIS C++ helper; full simple-producer syntax check. Commands/results are recorded with the study regression artifacts. No sample regeneration.
+
+## 2. Beam-map axes and normalization
+
+- Build each conditional R histogram with ProjectionY at its z bin; allocate one histogram per actual z bin instead of a hard-coded 500-element array.
+- Include all regular physical radius bins in the z projection and all regular R bins in the energy projection. Remove the old edge-bin probability substitutions, which mixed probabilities with histogram rates. No undocumented edge suppression is applied.
+- The accidental hit mean is now the full physical R-z map integral. For the inspected H2 map this is 20375.114 hits/2 us, versus 9410.626 from the old truncated projection; these are hit counts, not electron-track counts. Empty z bins have zero selection probability.
+
+Validation: execute the actual production projection block on an asymmetric synthetic ROOT histogram and the saved H2 beam map; check axes, each conditional integral and total normalization. Full producer syntax passes. No merged sample regenerated.

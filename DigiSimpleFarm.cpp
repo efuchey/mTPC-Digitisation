@@ -93,7 +93,7 @@ void DigiSimpleFarm(const char* filelist, const char* outpath, const Int_t Neven
   TH2D* h2D_mTPChits_RvZ_electrons;
   TH1D* h1_mTPChits_E_electrons;
   TH1D* h1_mTPChits_Z_electrons;
-  TH1D* h1_mTPChits_R_electrons[500];
+  vector<TH1D*> h1_mTPChits_R_electrons;
 
   
   TString currentline;
@@ -127,13 +127,15 @@ void DigiSimpleFarm(const char* filelist, const char* outpath, const Int_t Neven
       f_beam = TFile::Open(currentline.Data());
       h2D_mTPChits_EvR_electrons = (TH2D*)f_beam->Get("h2D_mTPChits_EvR_electrons");
       h2D_mTPChits_RvZ_electrons = (TH2D*)f_beam->Get("h2D_mTPChits_RvZ_electrons");
-      h1_mTPChits_E_electrons = h2D_mTPChits_EvR_electrons->ProjectionY("h1_mTPChits_E_electrons", 2, 199);
-      h1_mTPChits_Z_electrons = h2D_mTPChits_RvZ_electrons->ProjectionX("h1_mTPChits_Z_electrons", 2, 199);
-      //Choose R projection as function of Z;
-      for(int m = 0; m<500; m++){
-	h1_mTPChits_R_electrons[m] = h2D_mTPChits_RvZ_electrons->ProjectionX(Form("h1_mTPChits_R_electrons_%d", m), m, m);
-	h1_mTPChits_R_electrons[m]->SetBinContent(1, h2D_mTPChits_EvR_electrons->Integral(1, 1, 140, -1)/h2D_mTPChits_EvR_electrons->Integral(1, 1, 0, -1));
-	h1_mTPChits_R_electrons[m]->SetBinContent(200, h2D_mTPChits_EvR_electrons->Integral(200, 200, 140, -1)/h2D_mTPChits_EvR_electrons->Integral(200, 200, 0, -1));
+      // Use the stored physical bins: x=R for EvR, x=z/y=R for RvZ.
+      h1_mTPChits_E_electrons = h2D_mTPChits_EvR_electrons->ProjectionY(
+          "h1_mTPChits_E_electrons", 1, h2D_mTPChits_EvR_electrons->GetNbinsX());
+      h1_mTPChits_Z_electrons = h2D_mTPChits_RvZ_electrons->ProjectionX(
+          "h1_mTPChits_Z_electrons", 1, h2D_mTPChits_RvZ_electrons->GetNbinsY());
+      h1_mTPChits_R_electrons.resize(h2D_mTPChits_RvZ_electrons->GetNbinsX());
+      for (int bin = 1; bin <= h2D_mTPChits_RvZ_electrons->GetNbinsX(); ++bin) {
+        h1_mTPChits_R_electrons[bin - 1] = h2D_mTPChits_RvZ_electrons->ProjectionY(
+            Form("h1_mTPChits_R_electrons_%d", bin), bin, bin);
       }
     }
   }
@@ -533,8 +535,6 @@ void DigiSimpleFarm(const char* filelist, const char* outpath, const Int_t Neven
       edep = h1_mTPChits_E_electrons->GetRandom();
       hitz = h1_mTPChits_Z_electrons->GetRandom();
       binz = h2D_mTPChits_RvZ_electrons->GetXaxis()->FindBin(hitz);
-      //h1_mTPChits_R_electrons = h2D_mTPChits_RvZ_electrons->ProjectionY("h1_mTPChits_R_electrons",2, 200);
-      //if(binz-1>=500)cout << binz << endl;
       hitr = h1_mTPChits_R_electrons[binz-1]->GetRandom();
       hitphi = RandomVar.Uniform(0.0, 6.283185307);//0->twopi
       hitx = hitr*cos(hitphi);
