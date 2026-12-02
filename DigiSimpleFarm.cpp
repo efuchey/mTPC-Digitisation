@@ -28,6 +28,9 @@
 #include "SampaShapingAndSample_ReturnVals.cpp"
 
 #include <chrono>
+#include <cmath>
+#include <stdexcept>
+#include "PadPulses.h"
 
 using namespace std;
 
@@ -60,25 +63,7 @@ void DigiSimpleFarm(const char* filelist, const char* outpath, const Int_t Neven
   // int id = atoi(str.c_str());
   // cout << "testing id " << id << endl;
   // Int_t EvStart=id;
-  // Accumulate in G4SBS GeV; export total_edep in eV.
-  Double_t POIEnergyDeposit[nPlanes][nRings][nPads];//Energy deposit due to "Primaries" ()
-  Double_t TotalEnergyDeposit[nPlanes][nRings][nPads];
-  //Int_t PID_poihit[nPlanes][nRings][nPads];//PID of largest energy deposit
-  Double_t TotalTime_poihit[nPlanes][nRings][nPads];
-  Double_t ZtoGEM_poihit[nPlanes][nRings][nPads];
-  Double_t x_poihit[nPlanes][nRings][nPads];
-  Double_t y_poihit[nPlanes][nRings][nPads];
-  Double_t z_poihit[nPlanes][nRings][nPads];
-  Int_t PID_hiedephit[nPlanes][nRings][nPads];//PID of largest energy deposit
-  Double_t TotalTime_hiedephit[nPlanes][nRings][nPads];
-  Double_t ZtoGEM_hiedephit[nPlanes][nRings][nPads];
-  Double_t x_hiedephit[nPlanes][nRings][nPads];
-  Double_t y_hiedephit[nPlanes][nRings][nPads];
-  Double_t z_hiedephit[nPlanes][nRings][nPads];
-  Double_t hiedephit[nPlanes][nRings][nPads];
-  //Double_t ADCSamples[nPlanes][nRings][nPads][];
-  Int_t n_memset_int = nPads_mTPC*sizeof(Int_t);
-  Int_t n_memset_double = nPads_mTPC*sizeof(Double_t);
+  double pad_gap_ns = 200.;  // Same-pad arrival window for 80 ns SAMPA shaping.
 
   //Read the file list:
   ifstream configfile(filelist);
@@ -150,6 +135,13 @@ void DigiSimpleFarm(const char* filelist, const char* outpath, const Int_t Neven
       if( ntokens >= 2 ){
 	TString skey = ( (TObjString*) (*tokens)[0] )->GetString();
 	
+        if (skey == "pad_gap_ns") {
+          TString value = ((TObjString*) (*tokens)[1])->GetString();
+          if (!value.IsFloat() || !std::isfinite(value.Atof()) || value.Atof() < 0)
+            throw std::invalid_argument("pad_gap_ns must be a finite, nonnegative number");
+          pad_gap_ns = value.Atof();
+        }
+
 	if( skey == "nprotons_pertdisevent" ){
 	  TString stemp = ( (TObjString*) (*tokens)[1] )->GetString();
 	  nprotons_avg = stemp.Atoi();
@@ -281,7 +273,6 @@ void DigiSimpleFarm(const char* filelist, const char* outpath, const Int_t Neven
 
   int planeid, ringid, padid;
 
-  Bool_t POI_flag = false;
   Bool_t Goodevent = false;
   
   Int_t PID;
@@ -302,27 +293,6 @@ void DigiSimpleFarm(const char* filelist, const char* outpath, const Int_t Neven
   // for TDIS events, Set "ProtonOfInterest" flag to true!
   for(Int_t ev_poi=0; ev_poi<Nevents; ev_poi++){
     Goodevent = false;
-    //reinitialize arrays:
-    memset(POIEnergyDeposit, 0, n_memset_double);
-    memset(TotalEnergyDeposit, 0, n_memset_double);
-    //memset(PID_poihit, 0, n_memset_int);
-    memset(TotalTime_poihit, 0, n_memset_double);
-    memset(ZtoGEM_poihit, 0, n_memset_double);
-    memset(x_poihit, 0, n_memset_double);
-    memset(y_poihit, 0, n_memset_double);
-    memset(z_poihit, 0, n_memset_double);
-    memset(PID_hiedephit, 0, n_memset_int);
-    memset(TotalTime_hiedephit, 0, n_memset_double);
-    memset(ZtoGEM_hiedephit, 0, n_memset_double);
-    memset(x_hiedephit, 0, n_memset_double);
-    memset(y_hiedephit, 0, n_memset_double);
-    memset(z_hiedephit, 0, n_memset_double);
-    memset(hiedephit, 0, n_memset_double);
-    
-    // for(Int_t i=0; i<10; i++){     
-    // for(Int_t i=0; i<1; i++){     
-    // cout << endl;
-    // cout << "On event " << i << " / " << NEventsChain << endl;
     T_poi->GetEntry(EvStart+ev_poi);
     if (ev_poi % 100 == 0) cout << ev_poi << "/" << NEventsChain << endl;
     if(T_poi->SBS_mTPC_hit_nhits>=4){//very very minimum number of hits
@@ -355,7 +325,12 @@ void DigiSimpleFarm(const char* filelist, const char* outpath, const Int_t Neven
     // mTPC hits
     // cout << "new event" << endl;
     
-    POI_flag = true;
+    // Collect arrivals on the common clock before forming pulses across all sources.
+    vector<vector<PadDeposit>> pad_hits(nPlanes * nRings * nPads);
+    auto add_hit = [&](double energy_GeV, int pid, bool poi) {
+      const int channel = (planeid * nRings + ringid) * nPads + padid;
+      pad_hits[channel].push_back({TotalTime, energy_GeV, pid, poi, hitx, hity, hitz, ztogem});
+    };
     for(int hitinc = 0; hitinc<T_poi->SBS_mTPC_hit_nhits; hitinc++){
       
       hitx =  (*(T_poi->SBS_mTPC_hit_xhitg))[hitinc];
@@ -377,29 +352,10 @@ void DigiSimpleFarm(const char* filelist, const char* outpath, const Int_t Neven
       TotalTime = HitTime+drifttime;
 
       
-      TotalEnergyDeposit[planeid][ringid][padid]+= (*(T_poi->SBS_mTPC_hit_edep))[hitinc];
-      if( (*(T_poi->SBS_mTPC_hit_pid))[hitinc]==2212 && POI_flag){
-	POIEnergyDeposit[planeid][ringid][padid]+= (*(T_poi->SBS_mTPC_hit_edep))[hitinc];
-	//PID_poihit[planeid][ringid][padid] = 2212;
-	TotalTime_poihit[planeid][ringid][padid] = TotalTime;
-	ZtoGEM_poihit[planeid][ringid][padid] = ztogem;
-	x_poihit[planeid][ringid][padid] = hitx;
-	y_poihit[planeid][ringid][padid] = hity;
-	z_poihit[planeid][ringid][padid] = hitz;
-      }
-
-      if((*(T_poi->SBS_mTPC_hit_edep))[hitinc]>hiedephit[planeid][ringid][padid]){
-	hiedephit[planeid][ringid][padid] = (*(T_poi->SBS_mTPC_hit_edep))[hitinc];
-	PID_hiedephit[planeid][ringid][padid] = (*(T_poi->SBS_mTPC_hit_pid))[hitinc];
-	TotalTime_hiedephit[planeid][ringid][padid] = TotalTime;
-	ZtoGEM_hiedephit[planeid][ringid][padid] = ztogem;
-	x_hiedephit[planeid][ringid][padid] = hitx;
-	y_hiedephit[planeid][ringid][padid] = hity;
-	z_hiedephit[planeid][ringid][padid] = hitz;
-      }
+      const int hit_pid = (*T_poi->SBS_mTPC_hit_pid)[hitinc];
+      add_hit((*T_poi->SBS_mTPC_hit_edep)[hitinc], hit_pid, hit_pid == 2212);
     }// tdis  hit loop
 
-    POI_flag = false;
     nprotons_gen = RandomVar.Poisson(nprotons_avg);
     for(Int_t ev_pqe=0; ev_pqe<nprotons_gen; ev_pqe++){
       if(ipqe_global>=Npqe_total){
@@ -429,16 +385,8 @@ void DigiSimpleFarm(const char* filelist, const char* outpath, const Int_t Neven
 	TotalTime = acctime0+HitTime+drifttime;
 
       
-	TotalEnergyDeposit[planeid][ringid][padid]+= (*(T_pqe->SBS_mTPC_hit_edep))[hitinc];
-	if((*(T_pqe->SBS_mTPC_hit_edep))[hitinc]>hiedephit[planeid][ringid][padid]){
-	  hiedephit[planeid][ringid][padid] = (*(T_pqe->SBS_mTPC_hit_edep))[hitinc];
-	  PID_hiedephit[planeid][ringid][padid] = (*(T_pqe->SBS_mTPC_hit_pid))[hitinc];
-	  TotalTime_hiedephit[planeid][ringid][padid] = TotalTime;
-	  ZtoGEM_hiedephit[planeid][ringid][padid] = ztogem;
-	  x_hiedephit[planeid][ringid][padid] = hitx;
-	  y_hiedephit[planeid][ringid][padid] = hity;
-	  z_hiedephit[planeid][ringid][padid] = hitz;
-	}
+	const int hit_pid = (*T_pqe->SBS_mTPC_hit_pid)[hitinc];
+	add_hit((*T_pqe->SBS_mTPC_hit_edep)[hitinc], hit_pid, false);
       }// elastic protons hit loop
       ipqe_global++;
     }
@@ -472,16 +420,8 @@ void DigiSimpleFarm(const char* filelist, const char* outpath, const Int_t Neven
 	TotalTime = acctime0+HitTime+drifttime;
 
       
-	TotalEnergyDeposit[planeid][ringid][padid]+= (*(T_pip->SBS_mTPC_hit_edep))[hitinc];
-	if((*(T_pip->SBS_mTPC_hit_edep))[hitinc]>hiedephit[planeid][ringid][padid]){
-	  hiedephit[planeid][ringid][padid] = (*(T_pip->SBS_mTPC_hit_edep))[hitinc];
-	  PID_hiedephit[planeid][ringid][padid] = (*(T_pip->SBS_mTPC_hit_pid))[hitinc];
-	  TotalTime_hiedephit[planeid][ringid][padid] = TotalTime;
-	  ZtoGEM_hiedephit[planeid][ringid][padid] = ztogem;
-	  x_hiedephit[planeid][ringid][padid] = hitx;
-	  y_hiedephit[planeid][ringid][padid] = hity;
-	  z_hiedephit[planeid][ringid][padid] = hitz;
-	}
+	const int hit_pid = (*T_pip->SBS_mTPC_hit_pid)[hitinc];
+	add_hit((*T_pip->SBS_mTPC_hit_edep)[hitinc], hit_pid, false);
       }// pi+ hit loop
       ipip_global++;
     }
@@ -515,16 +455,8 @@ void DigiSimpleFarm(const char* filelist, const char* outpath, const Int_t Neven
 	TotalTime = acctime0+HitTime+drifttime;
 
       
-	TotalEnergyDeposit[planeid][ringid][padid]+= (*(T_pim->SBS_mTPC_hit_edep))[hitinc];
-	if((*(T_pim->SBS_mTPC_hit_edep))[hitinc]>hiedephit[planeid][ringid][padid]){
-	  hiedephit[planeid][ringid][padid] = (*(T_pim->SBS_mTPC_hit_edep))[hitinc];
-	  PID_hiedephit[planeid][ringid][padid] = (*(T_pim->SBS_mTPC_hit_pid))[hitinc];
-	  TotalTime_hiedephit[planeid][ringid][padid] = TotalTime;
-	  ZtoGEM_hiedephit[planeid][ringid][padid] = ztogem;
-	  x_hiedephit[planeid][ringid][padid] = hitx;
-	  y_hiedephit[planeid][ringid][padid] = hity;
-	  z_hiedephit[planeid][ringid][padid] = hitz;
-	}
+	const int hit_pid = (*T_pim->SBS_mTPC_hit_pid)[hitinc];
+	add_hit((*T_pim->SBS_mTPC_hit_edep)[hitinc], hit_pid, false);
       }// pi- hit loop
       ipim_global++;
     }
@@ -552,54 +484,26 @@ void DigiSimpleFarm(const char* filelist, const char* outpath, const Int_t Neven
       ztogem = ztogem/10.0; // convert to cm
       drifttime = (ztogem*10000.0)/DriftVelocity;
       TotalTime = acctime0+drifttime;
-      TotalEnergyDeposit[planeid][ringid][padid]+= edep;
-      if(edep>hiedephit[planeid][ringid][padid]){
-	hiedephit[planeid][ringid][padid] = edep;
-	PID_hiedephit[planeid][ringid][padid] = 11;
-	TotalTime_hiedephit[planeid][ringid][padid] = TotalTime;
-	ZtoGEM_hiedephit[planeid][ringid][padid] = ztogem;
-	x_hiedephit[planeid][ringid][padid] = hitx;
-	y_hiedephit[planeid][ringid][padid] = hity;
-	z_hiedephit[planeid][ringid][padid] = hitz;
+      add_hit(edep, 11, false);
+    }
+
+    for (int plane = 0; plane < nPlanes; ++plane) {
+      for (int ring = 0; ring < nRings; ++ring) {
+        for (int pad = 0; pad < nPads; ++pad) {
+          auto& hits = pad_hits[(plane * nRings + ring) * nPads + pad];
+          for (const auto& pulse : CombinePadSignals(hits, pad_gap_ns)) {
+            const auto& rep = pulse.representative;
+            TxtFileOut << "\t" << pulse.time_ns << "\t" << rep.pid
+                       << "\t" << pulse.poi_energy_GeV / pulse.energy_GeV
+                       << "\t" << pulse.energy_GeV * 1.e9  // output in eV
+                       << "\t" << rep.x_m << "\t" << rep.y_m << "\t" << rep.z_m
+                       << "\t" << plane << "\t" << ring << "\t" << pad
+                       << "\t" << rep.drift_cm / 100. << "\n";
+          }
+        }
       }
     }
 
-    for(int i = 0; i<nPlanes; i++){
-      for(int j = 0; j<nRings; j++){
-	for(int k = 0; k<nPads; k++){
-	  if(POIEnergyDeposit[i][j][k]>0){
-	    TxtFileOut << "\t" << right << TotalTime_poihit[i][j][k] << "\t"
-		       << right << 2212 << "\t"
-		       << right << POIEnergyDeposit[i][j][k]/TotalEnergyDeposit[i][j][k] << "\t"
-	      // << right << energydepositedbyhit  << "\t"
-		       << right << TotalEnergyDeposit[i][j][k]*1.e9 << "\t"
-		       << right << x_poihit[i][j][k] << "\t"
-		       << right << y_poihit[i][j][k] << "\t"
-		       << right << z_poihit[i][j][k] << "\t"
-		       << right << i << "\t"
-		       << right << j << "\t"
-		       << right << k << "\t"
-		       << right << ZtoGEM_poihit[i][j][k]/100.0 << "\t"
-		       << endl; // convert z to gem in m
-	  }else if(TotalEnergyDeposit[i][j][k]>0){
-	    TxtFileOut << "\t" << right << TotalTime_hiedephit[i][j][k] << "\t"
-		       << right << PID_hiedephit[i][j][k] << "\t"
-		       << right << POIEnergyDeposit[i][j][k]/TotalEnergyDeposit[i][j][k] << "\t"
-	      // << right << energydepositedbyhit  << "\t"
-		       << right << TotalEnergyDeposit[i][j][k]*1.e9 << "\t"
-		       << right << x_hiedephit[i][j][k] << "\t"
-		       << right << y_hiedephit[i][j][k] << "\t"
-		       << right << z_hiedephit[i][j][k] << "\t"
-		       << right << i << "\t"
-		       << right << j << "\t"
-		       << right << k << "\t"
-		       << right << ZtoGEM_hiedephit[i][j][k]/100.0 << "\t"
-		       << endl; // convert z to gem in m
-	  }
-	}
-      }
-    }
-    
     //EventCounter++;
   } //------------------------------------------------------------ end event loop
  

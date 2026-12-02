@@ -163,4 +163,7 @@ nprotons_pertdisevent 340
 npiplus_pertdisevent 142
 npiminus_pertdisevent 60
 
+# Group deposits on each pad within this interval from its first arrival (ns).
+pad_gap_ns 200
+
 end_config_file

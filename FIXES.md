@@ -42,8 +42,16 @@ Example for a later, separately requested generation:
 OUT_DIR_WORK=/w/halla-scshelf2102/tdis/shujie/merged_sample_test/regenerated ./FarmDigi tdis_h2_runlist.txt 10000 0
 ```
 
-The legacy model still integrates a pad over the accidental window and has limited truth fields. Readout gating, time-resolved pulse merging, contributor sidecars, background-rate retuning and a new production sample are separate follow-up work.
+At this revision the legacy model still integrated a pad over the accidental window and has limited truth fields. Readout gating, time-resolved pulse merging, contributor sidecars, background-rate retuning and a new production sample are separate follow-up work.
 
 ## 5. Independent pi- input index (found during regeneration)
 
 The pi- loop called T_pim->GetEntry(ipip_global), despite incrementing and checking ipim_global. This repeated one pi- entry within a merged event and advanced with the pi+ rate. Use ipim_global for the pi- read, independently of pi+ and proton indices. A regression executes the actual chain-read expressions with deliberately different counters and verifies sequential pi- reads. Producer syntax passes. The first generated trial at 0b94485 is retained as superseded and must not be used as the final corrected benchmark; regenerate with this correction.
+
+## 6. Same-pad pulses in DigiSimpleFarm
+
+Set `pad_gap_ns 200` before `end_config_file` in the runlist. The default is 200 ns for 80 ns shaping when the key is omitted. Use 350 ns for the studied 160 ns shaping setting, or 0 to keep each positive deposit separate.
+
+After applying event offsets and drift, group all sources together by (plane, ring, pad). Each pulse includes arrivals in [first arrival, first arrival + gap). Later hits do not extend the window. The text format keeps its 11 columns and now contains one row per pulse. A pad may appear several times in a frame, in arrival order. Count distinct pad addresses for occupancy.
+
+The time column is the energy-weighted arrival time in ns. Total energy is the sum in eV, and the POI fraction is the signal-proton share of this pulse. PID, position and geometric drift come from the largest POI deposit if present, otherwise from the largest deposit. This approximates pulse formation before output. The gap applies to window starts, so two energy-weighted output times can be closer than the configured gap.
