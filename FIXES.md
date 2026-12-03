@@ -72,3 +72,15 @@ Validation (local H2 samples):
 - Diffusion off, full background, 20 events, both programs seeded 12345: byte-for-byte identical (299154 lines).
 - Diffusion on, signal only, 500 events: total energy 0.9313 of the no-sharing value, matching the 6.87% reported as diffused outside the pad plane; 46% of hits shared, 1.56 pads per hit. The loss is at the inner edge R = 50 mm (ring 0 energy x0.74).
 - Diffusion on, full background, 200 events: energy 0.9852 of the no-sharing value (1.48% diffused out), 1.48 pads per hit, distinct pads per event 13460 -> 15713 (52.5% -> 61.3% of 25620), pulses x1.27. 0.55 s/event compiled.
+
+## 8. Signal-chain end, global event labels, required rates, delta rays as signal
+
+Applied to both DigiSimpleFarm and FarmDigiChargeShare.
+
+- Stop at the end of the signal chain. Asking for more events than remain no longer re-reads the last entry.
+- `Event N` is the global signal-chain entry `EvStart+i`, so frames from different jobs are distinct and can be matched to their g4sbs entry.
+- `nprotons_pertdisevent`, `npiplus_pertdisevent` and `npiminus_pertdisevent` are required; a runlist missing any of them stops with an error instead of silently mixing no background of that kind.
+- New runlist key `signal_includes_secondaries` (default 1). With 1, a signal-event deposit is POI if its track is a proton or descends from one through the parent IDs (delta rays and their own delta rays, see SignalTracks.h). With 0, only proton steps count, as before. Geant4 books energy transfers below the production cut on the proton step and above it as separate electron tracks, so with 0 the POI fraction depends on that cut. Over 3000 H2 signal events, proton steps carry 67.0% of the signal-event energy, its delta rays 21.3%, other particles (e.g. the scattered electron) 11.7%.
+- PadPulses.h: the pulse representative prefers a POI proton, then any POI deposit, then the largest deposit, so a POI pad keeps PID 2212 when a delta ray outweighs the proton step.
+
+Validation: tests/test_pad_pulses passes. With `signal_includes_secondaries 0` both programs reproduce the section-7 outputs byte for byte. With 1, signal only, 500 events: POI energy fraction 0.678 -> 0.923, rows unchanged (2255); diffusion-off FarmDigiChargeShare still equals DigiSimpleFarm, signal only and with full background (20 events, seeded, 299154 lines). Starting 3 entries before the end of the 93080-entry chain with 10 events requested writes events 93077 and 93079 (93078 has < 4 hits) and stops. EvStart=100 writes Event 100, 101, 102.

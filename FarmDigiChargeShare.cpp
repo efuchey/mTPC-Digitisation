@@ -43,6 +43,7 @@
 #include "g4sbs_tree_acqu_light.C"
 #include "GetPadLoadedQuick.cpp"
 #include "PadPulses.h"
+#include "SignalTracks.h"
 
 using namespace std;
 
@@ -188,14 +189,15 @@ bool DepositHit(vector<vector<PadDeposit>>& pad_hits,
   return true;
 }
 
-// Loop over all mTPC hits of one g4sbs entry
+// Loop over all mTPC hits of one g4sbs entry. signal_tracks: track IDs whose
+// deposits count as signal (empty for background entries).
 void DepositTreeHits(vector<vector<PadDeposit>>& pad_hits, g4sbs_tree_acqu_light* T,
-                     Double_t acctime0, bool signal){
+                     Double_t acctime0, const std::set<int>& signal_tracks = {}){
   for(int i = 0; i<T->SBS_mTPC_hit_nhits; i++){
-    const int pid = (*T->SBS_mTPC_hit_pid)[i];
     DepositHit(pad_hits, (*T->SBS_mTPC_hit_edep)[i],
                (*T->SBS_mTPC_hit_xhitg)[i], (*T->SBS_mTPC_hit_yhitg)[i], (*T->SBS_mTPC_hit_zhitg)[i],
-               acctime0 + (*T->SBS_mTPC_hit_tavg)[i], pid, signal && pid == 2212);
+               acctime0 + (*T->SBS_mTPC_hit_tavg)[i], (*T->SBS_mTPC_hit_pid)[i],
+               signal_tracks.count((*T->SBS_mTPC_hit_trid)[i]) > 0);
   }
 }
 
@@ -208,6 +210,7 @@ void FarmDigiChargeShare(const char* filelist, const char* outpath, const Int_t 
   DiffScale = diffScale;
   Stats = ShareStats();
   double pad_gap_ns = 200.;  // Same-pad arrival window for 80 ns SAMPA shaping.
+  bool signal_secondaries = true;  // Count delta rays of the signal proton as signal.
 
   //---------------------------------------------------------------- read run list
   ifstream configfile(filelist);
@@ -217,7 +220,7 @@ void FarmDigiChargeShare(const char* filelist, const char* outpath, const Int_t 
   TChain *C_pip = new TChain("T");
   TChain *C_pim = new TChain("T");
   TFile* f_beam = nullptr;
-  Int_t nprotons_avg = 0, npiplus_avg = 0, npiminus_avg = 0;
+  Int_t nprotons_avg = -1, npiplus_avg = -1, npiminus_avg = -1;  // must be set in the runlist
   TH2D* h2D_mTPChits_EvR_electrons = nullptr;
   TH2D* h2D_mTPChits_RvZ_electrons = nullptr;
   TH1D* h1_mTPChits_E_electrons = nullptr;
@@ -259,12 +262,20 @@ void FarmDigiChargeShare(const char* filelist, const char* outpath, const Int_t 
           throw std::invalid_argument("pad_gap_ns must be a finite, nonnegative number");
         pad_gap_ns = value.Atof();
       }
+      if (skey == "signal_includes_secondaries") {
+        if (value != "0" && value != "1")
+          throw std::invalid_argument("signal_includes_secondaries must be 0 or 1");
+        signal_secondaries = (value == "1");
+      }
       if( skey == "nprotons_pertdisevent" ) nprotons_avg = value.Atoi();
       if( skey == "npiplus_pertdisevent"  ) npiplus_avg  = value.Atoi();
       if( skey == "npiminus_pertdisevent" ) npiminus_avg = value.Atoi();
     }
     delete tokens;
   }
+  if (nprotons_avg < 0 || npiplus_avg < 0 || npiminus_avg < 0)
+    throw std::invalid_argument(Form("%s must set nprotons_pertdisevent, npiplus_pertdisevent "
+                                     "and npiminus_pertdisevent", filelist));
   if( !h1_mTPChits_Z_electrons ){
     cout << "No beam background file in " << filelist << ", exiting." << endl;
     return;
@@ -287,7 +298,7 @@ void FarmDigiChargeShare(const char* filelist, const char* outpath, const Int_t 
        << ", pi+ " << Npip_total << ", pi- " << Npim_total << endl;
   cout << "Charge sharing: W = " << W_mix << " eV, DT = " << DT << " sqrt(cm), DT_GEM = " << DT_GEM
        << " sqrt(cm) x " << nGEM << " gaps of " << GEMGap << " cm, diffusion scale " << DiffScale
-       << ", pad_gap_ns " << pad_gap_ns << endl;
+       << ", pad_gap_ns " << pad_gap_ns << ", delta rays as signal " << signal_secondaries << endl;
 
   TString txtfile = Form("%s/mTPCdig_chargeshare_firstevt%d_Nevts%d.txt", outpath, EvStart, Nevents);
   ofstream TxtFileOut(txtfile.Data());
@@ -295,12 +306,14 @@ void FarmDigiChargeShare(const char* filelist, const char* outpath, const Int_t 
   Long64_t ipqe_global = 0, ipip_global = 0, ipim_global = 0;
 
   //---------------------------------------------------------------- event loop
-  for(Int_t ev_poi=0; ev_poi<Nevents; ev_poi++){
+  // Stop at the end of the signal chain instead of re-reading its last entry.
+  for(Int_t ev_poi=0; ev_poi<Nevents && EvStart+ev_poi<NEventsChain; ev_poi++){
     T_poi->GetEntry(EvStart+ev_poi);
     if (ev_poi % 100 == 0) cout << ev_poi << "/" << NEventsChain << endl;
     if(T_poi->SBS_mTPC_hit_nhits<4) continue; // very minimum number of hits
 
-    TxtFileOut << "Event " << right << ev_poi << "\n";
+    // Global signal-chain entry, so frames from different jobs stay distinct and traceable.
+    TxtFileOut << "Event " << right << EvStart+ev_poi << "\n";
     TxtFileOut << "\t" << right << T_poi->ev_tdis_p2p*sin(T_poi->ev_tdis_p2th*TMath::DegToRad())
                << "\t" << right << T_poi->ev_tdis_p2th
                << "\t" << right << T_poi->ev_tdis_p2ph
@@ -316,7 +329,9 @@ void FarmDigiChargeShare(const char* filelist, const char* outpath, const Int_t 
     vector<vector<PadDeposit>> pad_hits(nPlanes * nRings * nPads);
 
     // signal event: no time offset
-    DepositTreeHits(pad_hits, T_poi, 0.0, true);
+    DepositTreeHits(pad_hits, T_poi, 0.0,
+                    SignalTracks(*T_poi->SBS_mTPC_hit_trid, *T_poi->SBS_mTPC_hit_mid,
+                                 *T_poi->SBS_mTPC_hit_pid, signal_secondaries));
 
     // elastic protons
     Int_t nprotons_gen = RandomVar.Poisson(nprotons_avg);
@@ -326,7 +341,7 @@ void FarmDigiChargeShare(const char* filelist, const char* outpath, const Int_t 
         ipqe_global = 0;
       }
       T_pqe->GetEntry(ipqe_global++);
-      DepositTreeHits(pad_hits, T_pqe, RandomVar.Uniform(-1000., 1000.), false);
+      DepositTreeHits(pad_hits, T_pqe, RandomVar.Uniform(-1000., 1000.));
     }
     // pi+
     Int_t npiplus_gen = RandomVar.Poisson(npiplus_avg);
@@ -336,7 +351,7 @@ void FarmDigiChargeShare(const char* filelist, const char* outpath, const Int_t 
         ipip_global = 0;
       }
       T_pip->GetEntry(ipip_global++);
-      DepositTreeHits(pad_hits, T_pip, RandomVar.Uniform(-1000., 1000.), false);
+      DepositTreeHits(pad_hits, T_pip, RandomVar.Uniform(-1000., 1000.));
     }
     // pi-
     Int_t npiminus_gen = RandomVar.Poisson(npiminus_avg);
@@ -346,7 +361,7 @@ void FarmDigiChargeShare(const char* filelist, const char* outpath, const Int_t 
         ipim_global = 0;
       }
       T_pim->GetEntry(ipim_global++);
-      DepositTreeHits(pad_hits, T_pim, RandomVar.Uniform(-1000., 1000.), false);
+      DepositTreeHits(pad_hits, T_pim, RandomVar.Uniform(-1000., 1000.));
     }
     // beam electrons, sampled from the histograms (same call order as DigiSimpleFarm)
     Int_t nbeam = RandomVar.Poisson(h1_mTPChits_Z_electrons->Integral());
