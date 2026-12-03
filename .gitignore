@@ -1,2 +1,5 @@
 *.root
 *.root
+*.so
+*.d
+*_ACLiC_dict_rdict.pcm

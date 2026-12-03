@@ -1,620 +1,400 @@
+// FarmDigiChargeShare.cpp
+//
+// mTPC digitisation WITH charge sharing.
+//
+// Same inputs, background mixing, geometry (21 rings x 122 pads, TDIS readout
+// planes), units and output format as DigiSimpleFarm.cpp, including the
+// same-pad pulse grouping of PadPulses.h. The only difference is how one
+// Geant4 hit is put on the pads: its ionisation is split into primary
+// electrons, each electron diffuses transversely during its drift and in the
+// two GEM gaps, and it is assigned to the pad where it lands. Each pad receives
+// the energy carried by its electrons (energy is shared, never copied) at the
+// mean arrival time of those electrons. The resulting per-pad deposits then go
+// through the same CombinePadSignals() as in DigiSimpleFarm.
+//
+// Usage:
+//   root -b -q 'FarmDigiChargeShare.cpp+("runlist.txt", "outdir", Nevents, EvStart)'
+//   optional 5th argument: number of hits to print in detail (debug / worked examples)
+//   optional 6th argument: diffusion scale (1 = nominal, 0 = no diffusion -> same as DigiSimpleFarm)
+//   optional 7th argument: random seed (0 = different every run)
+//
+// Output: <outdir>/mTPCdig_chargeshare_firstevt<EvStart>_Nevts<Nevents>.txt
+//   Event N
+//     P_T(GeV/c) theta(deg) phi(deg) v_z(m)
+//     time(ns) PID POI_edep_fraction edep(eV) x y z(m) Plane Ring Pad Z_to_GEM(m)
+//   One row per pulse; a pad may appear several times in an event (see DigiSimpleFarm).
+
 #include <TROOT.h>
-#include <TGraph.h>
 #include <iostream>
 #include <fstream>
 #include <TChainElement.h>
 #include <TMath.h>
 #include <TH2Poly.h>
-#include <TF1.h>
-#include <TFitResultPtr.h>
-#include <TFitResult.h>
 #include <TRandom3.h>
-#include <TRandom.h>
 #include <string>
 #include <TString.h>
-#include <TCanvas.h>
+#include <TObjArray.h>
+#include <TObjString.h>
 #include <vector>
 #include <algorithm>
-#include <TLorentzVector.h>
-// #include <TIter.h>
-#include <unordered_map>
-#include <unordered_set>
+#include <cmath>
+#include <stdexcept>
 
-#include "g4sbs_tree_acqu.C"
+#include "g4sbs_tree_acqu_light.C"
 #include "GetPadLoadedQuick.cpp"
-#include "SampaShapingAndSample_ReturnVals.cpp"
-
-#include <chrono>
+#include "PadPulses.h"
 
 using namespace std;
 
+//==============================================================================
+// GAS AND GEM PARAMETERS (He:CH4 70:30, same values as DigiSimpleFarm)
+const Double_t W_He  = 41.3;                        // eV per ion pair, PDG
+const Double_t W_CH4 = 30.0;                        // eV per ion pair, PDG
+const Double_t W_mix = 0.7*W_He + 0.3*W_CH4;        // = 37.91 eV
+const Double_t DT = 0.015;                          // transverse diffusion, sqrt(cm), drift (1.2 kV/cm)
+const Double_t DL = 0.015;                          // longitudinal diffusion, sqrt(cm), drift
+const Double_t DriftVelocity = 32.1;                // um/ns
+const Double_t DT_GEM = 0.0263103;                  // sqrt(cm), GEM gaps (3.4 kV/cm)
+const Double_t DL_GEM = 0.014468;                   // sqrt(cm), GEM gaps
+const Double_t GEMGap = 0.1;                        // cm, per gap
+const Int_t    nGEM   = 2;                          // double GEM
+const Int_t    GEMGain = 1000;                      // only used for the charge in fC (info)
+const Double_t eCharge_fC = 1.60217662e-4;          // electron charge in fC
+// Cap on simulated electrons per hit (each carries E/n). Only deposits above
+// 2000*37.91 eV = 76 keV are affected; it changes granularity, not the mean.
+const Int_t    MaxElectrons = 2000;
+// A hit whose cloud stays > NSigmaInside sigma away from every edge of its pad
+// is put entirely on that pad without simulating electrons (pure speed-up;
+// the charge outside 5 sigma is < 3e-7 of the total).
+const Double_t NSigmaInside = 5.0;
 
+// Run statistics
+struct ShareStats {
+  Long64_t nhits = 0, nshortcut = 0, nshared = 0, nelectrons = 0;
+  Double_t Ein = 0., Elost = 0.;   // GeV
+  Long64_t npads_sum = 0;
+};
+static ShareStats Stats;
+
+static TRandom3 RandDiff(0);     // diffusion random numbers
+static Int_t VerboseHits = 0;    // number of hits to print in detail
+static Double_t DiffScale = 1.0; // multiplies all diffusion widths (0 = no sharing, for validation)
+
+Double_t ZtoGEM(Double_t zpos, Int_t planeid);
 
 //==============================================================================
-// GLOBAL VARIABLES
-const Int_t GEMGain = 1000;
-const Int_t Nevents = 10000; // note this has to be changed if running anything different from 10k events per file - or automise it using n events in chain
-
-
+// Ring and pad of a point (mm) in the pad plane, with the same convention as
+// GetPadLoadedSuperQuick: pad IDs label centres, odd rings shifted by half a pitch.
+// Optionally returns the angle (rad) of the point measured from the low-phi edge
+// of its pad, in [0, pitch).
+inline bool RingPadXY(Double_t x, Double_t y, Int_t& ring, Int_t& pad, Double_t* into_pad = nullptr){
+  const Double_t R = std::hypot(x, y);
+  if(!std::isfinite(R) || R<Rin || R>=Rout) return false;
+  ring = Int_t(std::floor((R-Rin)/Rpad));
+  if(ring<0 || ring>=nRings) return false;
+  const Double_t pitch = 2.0*std::acos(-1.0)/nPads;
+  const Double_t u = std::atan2(y, x)/pitch - 0.5*(ring%2) + 0.5;  // in pitch units from low edge of pad 0
+  const Double_t fl = std::floor(u);
+  pad = ((Int_t(fl) % nPads) + nPads) % nPads;
+  if(into_pad) *into_pad = (u - fl)*pitch;
+  return true;
+}
 
 //==============================================================================
-// FUNCTIONS
-vector<Double_t> CalcCharge(Double_t Edep, Double_t PathLength, Double_t GemGain);
-Double_t ZtoGEM(Double_t zpos);
+// Put one Geant4 hit on the pads with charge sharing.
+//   edep [GeV], x,y,z [m], t0hit [ns] = background offset + Geant4 time
+//   pid, poi: as in DigiSimpleFarm (poi = proton of the TDIS signal event)
+// Appends one PadDeposit per touched pad to pad_hits. Returns false if the hit
+// centre is outside the readout (hit skipped, as in DigiSimpleFarm).
+bool DepositHit(vector<vector<PadDeposit>>& pad_hits,
+                Double_t edep, Double_t x, Double_t y, Double_t z,
+                Double_t t0hit, Int_t pid, bool poi){
+  Int_t plane, ring0, pad0;
+  if(!GetPadLoadedSuperQuick(x*1000.0, y*1000.0, z*1000.0, plane, ring0, pad0)) return false;
 
+  // drift to the readout plane
+  const Double_t ztogem = ZtoGEM(z*1000.0, plane)/10.0;           // cm
+  const Double_t tcentre = t0hit + ztogem*1.0e4/DriftVelocity;    // ns
 
+  // diffusion: drift gap + nGEM GEM gaps, added in quadrature (Gaussian convolution)
+  const Double_t sigT = DiffScale*sqrt(DT*DT*ztogem + nGEM*DT_GEM*DT_GEM*GEMGap)*10.0;  // mm
+  const Double_t sigL = DiffScale*sqrt(DL*DL*ztogem + nGEM*DL_GEM*DL_GEM*GEMGap);       // cm
+  const Double_t sigt = sigL*1.0e4/DriftVelocity;                                        // ns
+
+  // number of primary electrons
+  const Double_t Ne_mean = edep*1.e9/W_mix;
+  Int_t ne = TMath::Max(1, (Int_t)TMath::Nint(Ne_mean));
+  if(ne>MaxElectrons) ne = MaxElectrons;
+  const Double_t e_per_el = edep/ne;                               // GeV carried per electron
+
+  Stats.nhits++; Stats.Ein += edep;
+
+  // pads touched by this hit
+  struct PadShare { Int_t ring, pad; Double_t e, tsum; Int_t n; };
+  PadShare shares[64]; Int_t nshares = 0;
+
+  // distance (mm) from the hit to the 4 edges of its pad
+  const Double_t xmm = x*1000.0, ymm = y*1000.0;
+  const Double_t R = std::hypot(xmm, ymm);
+  const Double_t pitch = 2.0*std::acos(-1.0)/nPads;
+  Double_t a = 0.; Int_t rtmp, ptmp;
+  RingPadXY(xmm, ymm, rtmp, ptmp, &a);
+  const Double_t dmin = TMath::Min(TMath::Min(R-(Rin+ring0*Rpad), Rin+(ring0+1)*Rpad-R),
+                                   R*TMath::Min(a, pitch-a));
+
+  if(dmin > NSigmaInside*sigT){
+    // whole cloud on one pad; mean time of ne electrons has spread sigt/sqrt(ne)
+    const Double_t t = sigt>0. ? tcentre + RandDiff.Gaus(0., sigt/sqrt((Double_t)ne)) : tcentre;
+    shares[0] = {ring0, pad0, edep, t, 1};
+    nshares = 1;
+    Stats.nshortcut++;
+  }else{
+    Stats.nelectrons += ne;
+    for(Int_t ie=0; ie<ne; ie++){
+      const Double_t xe = xmm + RandDiff.Gaus(0., sigT);
+      const Double_t ye = ymm + RandDiff.Gaus(0., sigT);
+      const Double_t te = tcentre + RandDiff.Gaus(0., sigt);
+      Int_t r, p;
+      if(!RingPadXY(xe, ye, r, p)){ Stats.Elost += e_per_el; continue; } // left the readout
+      Int_t k = 0;
+      while(k<nshares && !(shares[k].ring==r && shares[k].pad==p)) k++;
+      if(k==nshares){
+        if(nshares==64) continue; // cannot happen for sigma << pad size
+        shares[k] = {r, p, 0., 0., 0}; nshares++;
+      }
+      shares[k].e += e_per_el; shares[k].tsum += te; shares[k].n++;
+    }
+    if(nshares>1) Stats.nshared++;
+  }
+  Stats.npads_sum += nshares;
+
+  if(VerboseHits>0){
+    VerboseHits--;
+    printf("HIT pid %d POI %d E=%.2f eV x=%.3f y=%.3f z=%.3f mm R=%.3f plane %d ring %d pad %d\n"
+           "    drift %.4f cm  sigT %.4f mm  sigt %.2f ns  Ne=%.2f -> %d el.  dmin to pad edge %.3f mm (%.1f sigma) %s\n",
+           pid, (int)poi, edep*1.e9, xmm, ymm, z*1e3, R, plane, ring0, pad0,
+           ztogem, sigT, sigt, Ne_mean, ne, dmin, sigT>0 ? dmin/sigT : 0., dmin>NSigmaInside*sigT ? "-> single pad" : "-> electrons simulated");
+    printf("    charge %.2f fC at gain %d\n", Ne_mean*GEMGain*eCharge_fC, GEMGain);
+    for(Int_t k=0; k<nshares; k++)
+      printf("    -> ring %d pad %d : %d el.  E=%.2f eV (%.4f)  t=%.2f ns\n", shares[k].ring, shares[k].pad,
+             shares[k].n, shares[k].e*1.e9, shares[k].e/edep, shares[k].tsum/shares[k].n);
+  }
+
+  // one deposit per touched pad; PID/position/drift are those of the original hit
+  for(Int_t k=0; k<nshares; k++){
+    const Int_t channel = (plane*nRings + shares[k].ring)*nPads + shares[k].pad;
+    pad_hits[channel].push_back({shares[k].tsum/shares[k].n, shares[k].e, pid, poi, x, y, z, ztogem});
+  }
+  return true;
+}
+
+// Loop over all mTPC hits of one g4sbs entry
+void DepositTreeHits(vector<vector<PadDeposit>>& pad_hits, g4sbs_tree_acqu_light* T,
+                     Double_t acctime0, bool signal){
+  for(int i = 0; i<T->SBS_mTPC_hit_nhits; i++){
+    const int pid = (*T->SBS_mTPC_hit_pid)[i];
+    DepositHit(pad_hits, (*T->SBS_mTPC_hit_edep)[i],
+               (*T->SBS_mTPC_hit_xhitg)[i], (*T->SBS_mTPC_hit_yhitg)[i], (*T->SBS_mTPC_hit_zhitg)[i],
+               acctime0 + (*T->SBS_mTPC_hit_tavg)[i], pid, signal && pid == 2212);
+  }
+}
 
 //==============================================================================
-// START MAIN FUNCTION
-// local test
-// void FarmDigiChargeShare(const char *infile = "/w/work0/home/rachel/TDIS/EPC/Feb26-2p8T/g4sbsout/g4sbsout_EPCEvents_"){
-//farming
-void FarmDigiChargeShare(Int_t EvStart){
+// MAIN FUNCTION
+void FarmDigiChargeShare(const char* filelist, const char* outpath, const Int_t Nevents = 10000,
+                         const Int_t EvStart = 0, const Int_t nVerboseHits = 0,
+                         const Double_t diffScale = 1.0, const UInt_t seed = 0){
+  VerboseHits = nVerboseHits;
+  DiffScale = diffScale;
+  Stats = ShareStats();
+  double pad_gap_ns = 200.;  // Same-pad arrival window for 80 ns SAMPA shaping.
 
+  //---------------------------------------------------------------- read run list
+  ifstream configfile(filelist);
+  if(!configfile.good()){ cout << "Cannot open " << filelist << endl; return; }
+  TChain *C_poi = new TChain("T");
+  TChain *C_pqe = new TChain("T");
+  TChain *C_pip = new TChain("T");
+  TChain *C_pim = new TChain("T");
+  TFile* f_beam = nullptr;
+  Int_t nprotons_avg = 0, npiplus_avg = 0, npiminus_avg = 0;
+  TH2D* h2D_mTPChits_EvR_electrons = nullptr;
+  TH2D* h2D_mTPChits_RvZ_electrons = nullptr;
+  TH1D* h1_mTPChits_E_electrons = nullptr;
+  TH1D* h1_mTPChits_Z_electrons = nullptr;
+  vector<TH1D*> h1_mTPChits_R_electrons;
 
-  //============================================================================
-  // CHECK START EVENT
-  // std::string str = infile;
-  // size_t t=0;
-  // for(; t < str.length(); t++){
-  //   if (isdigit(str[t])) break;
-  // }
-  // int id = atoi(str.c_str());
-  // cout << "testing id " << id << endl;
-  // Int_t EvStart=id;
-
-  
-  //============================================================================
-  // FLAGS AND VARIABLES
-  Int_t EventCounter = 0;
-  Int_t nevent = 0;
-  TRandom3 RandomVar(0);
-  TRandom3 RandomVarGain(0);
-  TRandom3 RandomVarCircle(0);
-
-
-  // simulation values for gases from magboltz
-  //
-  // he:ch4 90:10 at 1.2kV/cm:
-  // Double_t DL = 0.022;//0.015;//0.03;//0.015;//sqrt(cm) up to 0.03sqrt(cm)
-  // Double_t DT = 0.025;
-  // vd = 19um/ns = max 2.6us
-  //
-  // he:ch4 70:30 at 1.2kV/cm:
-  // density for this mix is 0.000316706 g/cm3
-  Double_t DL = 0.015;//0.015;//0.03;//0.015;//sqrt(cm) up to 0.03sqrt(cm)
-  Double_t DT = 0.015;
-  Double_t MaxDriftTime = 1700.0;// convert 1.7e-6 to ns
-  Double_t DriftVelocity = 32.1;//32.1um/ns
-  // vd = 30um/ns = max 1.7us
-
-  // he:ch4 70:30 at 3kV/cm for gem regions
-  // Double_t DL_GEM = 0.017;////sqrt(cm)
-  // Double_t DT_GEM = 0.025;//sqrt(cm)
-  // Double_t DriftVelocity_GEM = 32.0; // um/ns
-
-  // he:ch4 70:30 at 3.4kV/cm for gem regions
-  Double_t DL_GEM = 0.014468; //sqrt(cm)
-  Double_t DT_GEM = 0.0263103; //sqrt(cm)
-  Double_t DriftVelocity_GEM = 33.04; // um/ns
-
-
-  // gem dimensions
-  const Double_t GEMGap = 0.1; // take 1mm, units cm to match diffusion units
-  // smear the transverse drift of each electron to get charge cloud area
-  Double_t sigmatransverse_GEM = DT_GEM * TMath::Sqrt(GEMGap);
-  // smear the longitudinal drift of each electron to get time window 
-  Double_t sigmalongitudinal_GEM = DL_GEM * TMath::Sqrt(GEMGap); 
-
-  
-
-  //============================================================================
-  
-  // get histo of readout pads
-  TFile *fPads =  TFile::Open("hPads2.root");
-  //hPads2 is steve's suggested pad phi's
-  TCanvas *c1 = (TCanvas*)fPads->Get("c1");
-  TH2Poly *hReadoutPads = (TH2Poly*)c1->GetPrimitive("hPolyBins");
-  // to draw the pads
-  // TCanvas *cPads = new TCanvas();
-  // cPads->cd();
-  // hReadoutPads->Draw();
-  fPads->Close();
-  // get bin list
-  TList *bin_list=hReadoutPads->GetBins();
-  if( !bin_list ){
-    cout << "Problem in getting bin list from hReadoutPads, exitting." << endl;
-    exit (EXIT_FAILURE);
+  TString currentline;
+  while( currentline.ReadLine( configfile ) && !currentline.BeginsWith("end_tdis_files") )
+    if( !currentline.BeginsWith("#") ) C_poi->Add(currentline);
+  while( currentline.ReadLine( configfile ) && !currentline.BeginsWith("end_elastic_files") )
+    if( !currentline.BeginsWith("#") ) C_pqe->Add(currentline);
+  while( currentline.ReadLine( configfile ) && !currentline.BeginsWith("end_piplus_files") )
+    if( !currentline.BeginsWith("#") ) C_pip->Add(currentline);
+  while( currentline.ReadLine( configfile ) && !currentline.BeginsWith("end_piminus_files") )
+    if( !currentline.BeginsWith("#") ) C_pim->Add(currentline);
+  while( currentline.ReadLine( configfile ) && !currentline.BeginsWith("end_beambkgd_files") ){
+    if( currentline.BeginsWith("#") ) continue;
+    f_beam = TFile::Open(currentline.Data());
+    h2D_mTPChits_EvR_electrons = (TH2D*)f_beam->Get("h2D_mTPChits_EvR_electrons");
+    h2D_mTPChits_RvZ_electrons = (TH2D*)f_beam->Get("h2D_mTPChits_RvZ_electrons");
+    // Same projections as DigiSimpleFarm: x=R for EvR, x=z/y=R for RvZ.
+    h1_mTPChits_E_electrons = h2D_mTPChits_EvR_electrons->ProjectionY(
+        "h1_mTPChits_E_electrons", 1, h2D_mTPChits_EvR_electrons->GetNbinsX());
+    h1_mTPChits_Z_electrons = h2D_mTPChits_RvZ_electrons->ProjectionX(
+        "h1_mTPChits_Z_electrons", 1, h2D_mTPChits_RvZ_electrons->GetNbinsY());
+    h1_mTPChits_R_electrons.resize(h2D_mTPChits_RvZ_electrons->GetNbinsX());
+    for (int bin = 1; bin <= h2D_mTPChits_RvZ_electrons->GetNbinsX(); ++bin)
+      h1_mTPChits_R_electrons[bin - 1] = h2D_mTPChits_RvZ_electrons->ProjectionY(
+          Form("h1_mTPChits_R_electrons_%d", bin), bin, bin);
   }
-  TIter next(bin_list);
-  TObject *obj;
-  TH2PolyBin *bin;
-  double area;
-  vector<Double_t> vbinareas;
-  while((obj=next())){
-    bin = (TH2PolyBin*) obj;
-    vbinareas.push_back(bin->GetArea());
+  while( currentline.ReadLine( configfile ) && !currentline.BeginsWith("end_config_file") ){
+    if( currentline.BeginsWith("#") ) continue;
+    TObjArray *tokens = currentline.Tokenize(" ");
+    if( tokens->GetEntries() >= 2 ){
+      TString skey  = ( (TObjString*) (*tokens)[0] )->GetString();
+      TString value = ( (TObjString*) (*tokens)[1] )->GetString();
+      if (skey == "pad_gap_ns") {
+        if (!value.IsFloat() || !std::isfinite(value.Atof()) || value.Atof() < 0)
+          throw std::invalid_argument("pad_gap_ns must be a finite, nonnegative number");
+        pad_gap_ns = value.Atof();
+      }
+      if( skey == "nprotons_pertdisevent" ) nprotons_avg = value.Atoi();
+      if( skey == "npiplus_pertdisevent"  ) npiplus_avg  = value.Atoi();
+      if( skey == "npiminus_pertdisevent" ) npiminus_avg = value.Atoi();
+    }
+    delete tokens;
+  }
+  if( !h1_mTPChits_Z_electrons ){
+    cout << "No beam background file in " << filelist << ", exiting." << endl;
+    return;
   }
 
+  // seed != 0 makes the run reproducible (mixing, beam sampling and diffusion)
+  TRandom3 RandomVar(seed);
+  if(seed!=0){ gRandom->SetSeed(seed); RandDiff.SetSeed(seed+1); }
 
-  //  READ IN SIM FILE
-  TChain *C = new TChain("T");
+  g4sbs_tree_acqu_light *T_poi = new g4sbs_tree_acqu_light(C_poi);
+  g4sbs_tree_acqu_light *T_pqe = new g4sbs_tree_acqu_light(C_pqe);
+  g4sbs_tree_acqu_light *T_pip = new g4sbs_tree_acqu_light(C_pip);
+  g4sbs_tree_acqu_light *T_pim = new g4sbs_tree_acqu_light(C_pim);
 
-  // for farming
-  TString simfile = "/scratch/rachel/tdis/"; //change path for location on farm node
-  simfile += EvStart;
-  simfile += "/g4sbsout_EPCEvents_";
-  simfile += EvStart;
-  simfile += ".root";
+  Long64_t NEventsChain = C_poi->GetEntries();
+  Long64_t Npqe_total = C_pqe->GetEntries();
+  Long64_t Npip_total = C_pip->GetEntries();
+  Long64_t Npim_total = C_pim->GetEntries();
+  cout << "Signal events in chain: " << NEventsChain << "; elastic " << Npqe_total
+       << ", pi+ " << Npip_total << ", pi- " << Npim_total << endl;
+  cout << "Charge sharing: W = " << W_mix << " eV, DT = " << DT << " sqrt(cm), DT_GEM = " << DT_GEM
+       << " sqrt(cm) x " << nGEM << " gaps of " << GEMGap << " cm, diffusion scale " << DiffScale
+       << ", pad_gap_ns " << pad_gap_ns << endl;
 
-  // for local testing
-  // C->Add("/w/work0/home/rachel/TDIS/EPC/Feb26-2p8T/g4sbsout/g4sbsout_EPCEvents_1390000.root");
+  TString txtfile = Form("%s/mTPCdig_chargeshare_firstevt%d_Nevts%d.txt", outpath, EvStart, Nevents);
+  ofstream TxtFileOut(txtfile.Data());
 
-  // for farming
-  C->Add(simfile);
-  
-  // ASSIGN TREE
-  g4sbs_tree_acqu *T = new g4sbs_tree_acqu(C);
+  Long64_t ipqe_global = 0, ipip_global = 0, ipim_global = 0;
 
-  Int_t NEventsChain = C->GetEntries();
-  cout << "N events in chain is " << NEventsChain << endl << endl;
-  
-  // for local testing
-  // TString txtfile = "/w/work0/home/rachel/TDIS/EPC/Aug24/DigiOut/1p5T";
-  // txtfile += EvStart;
-  // txtfile += "/g4sbsout_EPCEvents_";
-  // txtfile += EvStart;
-  // txtfile += ".txt";
+  //---------------------------------------------------------------- event loop
+  for(Int_t ev_poi=0; ev_poi<Nevents; ev_poi++){
+    T_poi->GetEntry(EvStart+ev_poi);
+    if (ev_poi % 100 == 0) cout << ev_poi << "/" << NEventsChain << endl;
+    if(T_poi->SBS_mTPC_hit_nhits<4) continue; // very minimum number of hits
 
-  // for farming
-  TString txtfile = "/scratch/rachel/tdis/"; // change path for location on farm node
-  txtfile += EvStart;
-  txtfile += "/g4sbsout_EPCEvents_";
-  txtfile += EvStart;
-  txtfile += ".txt";
+    TxtFileOut << "Event " << right << ev_poi << "\n";
+    TxtFileOut << "\t" << right << T_poi->ev_tdis_p2p*sin(T_poi->ev_tdis_p2th*TMath::DegToRad())
+               << "\t" << right << T_poi->ev_tdis_p2th
+               << "\t" << right << T_poi->ev_tdis_p2ph
+               << "\t" << right << T_poi->ev_vz << "\n";
+    if( strstr(filelist, "d2")!=nullptr ){
+      TxtFileOut << "\t" << right << T_poi->ev_tdis_p1p*sin(T_poi->ev_tdis_p1th*TMath::DegToRad())
+                 << "\t" << right << T_poi->ev_tdis_p1th
+                 << "\t" << right << T_poi->ev_tdis_p1ph
+                 << "\t" << right << T_poi->ev_vz << "\n";
+    }
 
-  
-  ofstream TxtFileOut;
-  TxtFileOut.open (txtfile);
+    // Collect arrivals on the common clock before forming pulses across all sources.
+    vector<vector<PadDeposit>> pad_hits(nPlanes * nRings * nPads);
 
-  //============================================================================
-  // EVENT LOOP
-  
-  // Variables outside loop
-  //------------------------------------------------------------ start event loop
-  for(Int_t i=0; i<Nevents; i++){   
-  
-  // for(Int_t i=0; i<NEventsChain; i++){     
-     // cout << endl;
-     // cout << "On event " << i << " / " << NEventsChain << endl;
-     T->GetEntry(i);
-     if (EventCounter % 1000 == 0) cout << EventCounter << "/" << NEventsChain << endl;
+    // signal event: no time offset
+    DepositTreeHits(pad_hits, T_poi, 0.0, true);
 
-     Int_t evid = EvStart+i;
-     TxtFileOut << "Event " << right << evid << "\n";
-     
-     // for acqu
-     // get info about the track and write to text file
-     TVector3 vprimary(T->AcquMCPrimaries_Px, T->AcquMCPrimaries_Py, T->AcquMCPrimaries_Pz);
-     Double_t thetaprimary = vprimary.Theta()*TMath::RadToDeg();
-     Double_t phiprimary = vprimary.Phi()*TMath::RadToDeg();
-     TxtFileOut << "\t" << right << T->AcquMCPrimaries_Pt
-		<< "\t" << right << thetaprimary
-		<< "\t" << right << phiprimary
-		<< "\t" << right << T->AcquMCPrimaries_Vz
-		<< "\n";
+    // elastic protons
+    Int_t nprotons_gen = RandomVar.Poisson(nprotons_avg);
+    for(Int_t i=0; i<nprotons_gen; i++){
+      if(ipqe_global>=Npqe_total){
+        cout << " POI Evt: " << ev_poi << " elastic proton index beyond available: rolling back to 0" << endl;
+        ipqe_global = 0;
+      }
+      T_pqe->GetEntry(ipqe_global++);
+      DepositTreeHits(pad_hits, T_pqe, RandomVar.Uniform(-1000., 1000.), false);
+    }
+    // pi+
+    Int_t npiplus_gen = RandomVar.Poisson(npiplus_avg);
+    for(Int_t i=0; i<npiplus_gen; i++){
+      if(ipip_global>=Npip_total){
+        cout << " POI Evt: " << ev_poi << " pi+ index beyond available: rolling back to 0" << endl;
+        ipip_global = 0;
+      }
+      T_pip->GetEntry(ipip_global++);
+      DepositTreeHits(pad_hits, T_pip, RandomVar.Uniform(-1000., 1000.), false);
+    }
+    // pi-
+    Int_t npiminus_gen = RandomVar.Poisson(npiminus_avg);
+    for(Int_t i=0; i<npiminus_gen; i++){
+      if(ipim_global>=Npim_total){
+        cout << " POI Evt: " << ev_poi << " pi- index beyond available: rolling back to 0" << endl;
+        ipim_global = 0;
+      }
+      T_pim->GetEntry(ipim_global++);
+      DepositTreeHits(pad_hits, T_pim, RandomVar.Uniform(-1000., 1000.), false);
+    }
+    // beam electrons, sampled from the histograms (same call order as DigiSimpleFarm)
+    Int_t nbeam = RandomVar.Poisson(h1_mTPChits_Z_electrons->Integral());
+    for(Int_t i=0; i<nbeam; i++){
+      Double_t acctime0 = RandomVar.Uniform(-1000.0, 1000.0);
+      Double_t edep = h1_mTPChits_E_electrons->GetRandom()*1.e-9; // eV histogram -> GeV
+      Double_t hitz = h1_mTPChits_Z_electrons->GetRandom();
+      Int_t binz = h2D_mTPChits_RvZ_electrons->GetXaxis()->FindBin(hitz);
+      Double_t hitr = h1_mTPChits_R_electrons[binz-1]->GetRandom();
+      Double_t hitphi = RandomVar.Uniform(0.0, 6.283185307);
+      DepositHit(pad_hits, edep, hitr*cos(hitphi), hitr*sin(hitphi), hitz, acctime0, 11, false);
+    }
 
-     
-     // mTPC hits
-     Int_t mTPC_nHitsPerEvent = T->SBS_mTPC_hit_nhits;
-     
-     Double_t energydepositedbyhit;
-     Double_t hitx;
-     Double_t hity;
-     Double_t hitz;
-     Double_t hitr;
-     // cout << "new event" << endl;
-     
-     for(int hitinc = 0; hitinc<T->SBS_mTPC_hit_nhits; hitinc++){
-       if( (*(T->SBS_mTPC_hit_pid))[hitinc]!=2212 || 
-	   (*(T->SBS_mTPC_hit_mid))[hitinc]!=0)continue;
+    // one row per pulse, same format as DigiSimpleFarm
+    for (int plane = 0; plane < nPlanes; ++plane) {
+      for (int ring = 0; ring < nRings; ++ring) {
+        for (int pad = 0; pad < nPads; ++pad) {
+          auto& hits = pad_hits[(plane * nRings + ring) * nPads + pad];
+          for (const auto& pulse : CombinePadSignals(hits, pad_gap_ns)) {
+            const auto& rep = pulse.representative;
+            TxtFileOut << "\t" << pulse.time_ns << "\t" << rep.pid
+                       << "\t" << pulse.poi_energy_GeV / pulse.energy_GeV
+                       << "\t" << pulse.energy_GeV * 1.e9  // output in eV
+                       << "\t" << rep.x_m << "\t" << rep.y_m << "\t" << rep.z_m
+                       << "\t" << plane << "\t" << ring << "\t" << pad
+                       << "\t" << rep.drift_cm / 100. << "\n";
+          }
+        }
+      }
+    }
+  } //---------------------------------------------------------------- end event loop
 
-       // cout << "new hit" << endl;
+  TxtFileOut.close();
 
-       energydepositedbyhit = (*(T->SBS_mTPC_hit_edep))[hitinc]; // in GeV in g4sbs
-       hitx =  (*(T->SBS_mTPC_hit_xhitg))[hitinc];
-       hity =  (*(T->SBS_mTPC_hit_yhitg))[hitinc];
-       hitz =  (*(T->SBS_mTPC_hit_zhitg))[hitinc];
-       hitr = TMath::Sqrt(hitx*hitx + hity*hity);
-       // if(hitr<0.05)
-       // cout << "hitr " << hitr << endl;
-       // cout << "unsmeared hitx mm " << hitx*1000.0 << " hity " << hity*1000.0 << " hitz " << hitz*1000.0 << endl;
-       
-       Double_t HitTime = (*(T->SBS_mTPC_hit_tavg))[hitinc];
-       
-       // ztogem must be in cm since diffusion coeffs in cm
-       // convert argument, from g4, to mm for fncn, return from fncn is mm
-       Double_t ztogem =  ZtoGEM(hitz*1000.0);
-       ztogem = ztogem/10.0; // convert to cm
-       
-       Double_t driftime = (ztogem*10000.0)/DriftVelocity;// convert z to gem from cm to um, result will be ns
-       
-       // get pad loaded script deals in mm
-       // g4 out is in m, smearing is cm, so convert cm to mm in end
-       vector<int> vhitpad;
-       vhitpad = GetPadLoadedQuick(hitx*1000.0,
-				   hity*1000.0,
-				   hitz*1000.0,
-				   hReadoutPads);
+  cout << endl << "Charge sharing summary:" << endl
+       << "  hits on the readout           " << Stats.nhits << endl
+       << "  hits put on one pad directly  " << Stats.nshortcut
+       << " (" << 100.0*Stats.nshortcut/TMath::Max(1LL, Stats.nhits) << "%)" << endl
+       << "  hits shared over >1 pad       " << Stats.nshared
+       << " (" << 100.0*Stats.nshared/TMath::Max(1LL, Stats.nhits) << "%)" << endl
+       << "  mean pads per hit             " << (Double_t)Stats.npads_sum/TMath::Max(1LL, Stats.nhits) << endl
+       << "  electrons simulated           " << Stats.nelectrons << endl
+       << "  energy diffused out of readout " << 100.0*Stats.Elost/TMath::Max(1e-30, Stats.Ein) << "%" << endl
+       << "Output: " << txtfile << endl;
+}
 
-       Double_t TotalTime = HitTime+driftime;
-       
-       // clear vectors
-       vhitpad.clear();
-       // end of basic digi part
-       
-
-       ///////////////////////////////////////////////////////////////////////////////
-       // Start of charge part
-       ///////////////////////////////////////////////////////////////////////////////
-
-       // Delta electrons
-
-       // Get charge from edep and number of electrons
-       Double_t steplength = (*(T->SBS_mTPC_hit_hitL))[hitinc];       
-       // Double_t gemgain = RandomVarGain.Exp(GEMGain);
-       Double_t gemgain = RandomVarGain.Gaus(GEMGain,GEMGain*0.01);
-       
-       vector<Double_t> vCharge = CalcCharge(energydepositedbyhit, steplength, gemgain);
-       Double_t hitcharge = vCharge[0]; // charge in fC
-       Double_t nDeltaE = vCharge[1]; // number of electrons before gem
-       Double_t nEAfterGem = vCharge[2]; // number after gem gain
-
-	// Adding diffusion - loop over delta electrons and smear each one
-	// smear the transverse drift of each electron to get the charge cloud size
-	Double_t sigmatransverse = DT * TMath::Sqrt(ztogem);
-	// smear the longitudinal drift of each electron to get time window 
-	Double_t sigmalongitudinal = DL * TMath::Sqrt(ztogem); 
-	// Int_t nelectrons = floor(nDeltaE);
-	Int_t nelectrons = ceil(nDeltaE);
-
-	vector<Double_t> vSmearedDriftTimes;
-	vector<Double_t> vSmearedZDrift;
-	vector<Double_t> vSmearedXHit;
-	vector<Double_t> vSmearedYHit;
-	vector<Double_t> vSmearedRHit;
-
-	for(Int_t electronInc=0; electronInc<nelectrons; electronInc++){
-
-	  // time smearing
-	  Double_t TimeSmearDist = RandomVar.Gaus(0.0,sigmalongitudinal); //cm
-	  Double_t SmearedDistToGEM = ztogem + TimeSmearDist; //cm
-	  if(SmearedDistToGEM<0.0) SmearedDistToGEM = ztogem; // if we over subtract - set to original
-	  vSmearedZDrift.push_back(SmearedDistToGEM); // in cm
-	  // convert z to gem from cm to um, result will be ns
-	  Double_t SmearedTimeDriftToGEM = HitTime + (SmearedDistToGEM*10000.0)/DriftVelocity;
-	  vSmearedDriftTimes.push_back(SmearedTimeDriftToGEM);
-	  // hDriftTime->Fill(SmearedTimeDriftToGEM/1000.0); // convert to us
-
-	  // position smearing, all should be in cm, must convert g4 from m
-	  Double_t xe_smeared = (hitx*100.0) + RandomVar.Gaus(0.0,sigmatransverse);
-	  vSmearedXHit.push_back(xe_smeared);
-	  Double_t ye_smeared = (hity*100.0) + RandomVar.Gaus(0.0,sigmatransverse);
-	  vSmearedYHit.push_back(ye_smeared);
-	  vSmearedRHit.push_back(TMath::Sqrt(xe_smeared*xe_smeared + ye_smeared*ye_smeared));
-
-	}// end electron loop, this is delta electrons produced in mtpc gas
-
-	// now do the GEM smearing if we have delta electrons
-	// for moment double layer gem
-	// variables for smearing by gems
-	// gem 1
-	vector<Double_t> vSmearedZGem1;
-	vector<Double_t> vSmearedTimeGem1;
-	vector<Double_t> vSmearedXGem1;
-	vector<Double_t> vSmearedYGem1;
-	vector<Double_t> vSmearedRGem1;
-	// gem 2
-	vector<Double_t> vSmearedZGem2;
-	vector<Double_t> vSmearedTimeGem2;
-	vector<Double_t> vSmearedXGem2;
-	vector<Double_t> vSmearedYGem2;
-	vector<Double_t> vSmearedRGem2;
-
-	if(nelectrons>0){
-	  // loop through the delta electrons for the hit
-	  for(Int_t HitElectronInc=0; HitElectronInc<nelectrons; HitElectronInc++){
-	    // loop through the hit delta electrons and add gem gain, smearing for each
-	    // gem layer and each electron after smeared gain factor
-
-	    for(Int_t GemGainInc=0; GemGainInc<gemgain; GemGainInc++){
-
-	      // GEM LAYER 1
-	      // time smearing, in ns
-	      Double_t TimeSmearDistGEM1 = RandomVar.Gaus(0.0,sigmalongitudinal_GEM); //cm
-	      Double_t SmearedDistToGEM1 = GEMGap + TimeSmearDistGEM1; //cm
-	      vSmearedZGem1.push_back(SmearedDistToGEM1);// cm
-	      Double_t SmearedTimeToGEM1 = vSmearedDriftTimes[HitElectronInc] + (SmearedDistToGEM1*10000.0)/DriftVelocity;
-	      vSmearedTimeGem1.push_back(SmearedTimeToGEM1);//ns
-	      // position smearing in cm
-	      Double_t xSmearedGEM1 = vSmearedXHit[HitElectronInc] + RandomVar.Gaus(0.0,sigmatransverse_GEM);
-	      Double_t ySmearedGEM1 = vSmearedYHit[HitElectronInc] + RandomVar.Gaus(0.0,sigmatransverse_GEM);
-	      vSmearedXGem1.push_back(xSmearedGEM1);
-	      vSmearedYGem1.push_back(ySmearedGEM1);
-	      vSmearedRGem1.push_back(TMath::Sqrt(xSmearedGEM1*xSmearedGEM1 + ySmearedGEM1*ySmearedGEM1));
-
-	      // GEM LAYER 2
-	      // time smearing, in ns
-	      Double_t TimeSmearDistGEM2 = RandomVar.Gaus(0.0,sigmalongitudinal_GEM); //cm
-	      Double_t SmearedDistToGEM2 = GEMGap + TimeSmearDistGEM2; //cm
-	      vSmearedZGem2.push_back(SmearedDistToGEM2);
-	      Double_t SmearedTimeToGEM2 = SmearedTimeToGEM1 + (SmearedDistToGEM2*10000.0)/DriftVelocity;
-	      vSmearedTimeGem2.push_back(SmearedTimeToGEM2);
-	      // position smearing in cm
-	      Double_t xSmearedGEM2 = xSmearedGEM1 + RandomVar.Gaus(0.0,sigmatransverse_GEM);
-	      Double_t ySmearedGEM2 = ySmearedGEM1 + RandomVar.Gaus(0.0,sigmatransverse_GEM);
-	      vSmearedXGem2.push_back(xSmearedGEM2);
-	      vSmearedYGem2.push_back(ySmearedGEM2);
-	      vSmearedRGem2.push_back(TMath::Sqrt(xSmearedGEM2*xSmearedGEM2 + ySmearedGEM2*ySmearedGEM2));
-	      
-	    } // gem gain loop
-	  } // original electrons loop
-	}// if we have delta electrons
-
-
-	// ///////////
-	// Check charge cloud sizes before and after double layer gems
-	// ///////////
-	//Before
-	//smeared is in cm
-	Int_t SizevSmearedRHit = vSmearedRHit.size();
-	vector<Double_t> vSmearedRHitSorted(SizevSmearedRHit);
-	copy(vSmearedRHit.begin(),vSmearedRHit.end(), vSmearedRHitSorted.begin());
-	sort(vSmearedRHitSorted.begin(),vSmearedRHitSorted.end());
-	Double_t ChargeDimension = fabs(vSmearedRHitSorted[SizevSmearedRHit-1] - vSmearedRHitSorted[0]);
-	Double_t ChargeCloudRadius = (ChargeDimension*10.0)/2.0;
-	Double_t ChargeCloudArea = TMath::Pi()*ChargeCloudRadius*ChargeCloudRadius; //mm^2
-	// cout << "ChargeCloudArea in mm before GEMs " << ChargeCloudArea << endl;
-	// hChargeCloudAreaBeforeGEMs->Fill(ChargeCloudArea);
-
-	// After GEM 2
-	Int_t SizevSmearedRGem2 = vSmearedRGem2.size();
-	vector<Double_t> vSmearedRGem2Sorted(SizevSmearedRGem2);
-	copy(vSmearedRGem2.begin(),vSmearedRGem2.end(), vSmearedRGem2Sorted.begin());
-	sort(vSmearedRGem2Sorted.begin(),vSmearedRGem2Sorted.end());
-	Double_t ChargeDimensionGem2 = fabs(vSmearedRGem2Sorted[SizevSmearedRGem2-1] - vSmearedRGem2Sorted[0]);
-	Double_t ChargeCloudRadiusGem2 = (ChargeDimensionGem2*10.0)/2.0;
-	Double_t ChargeCloudAreaGem2 = TMath::Pi()*ChargeCloudRadiusGem2*ChargeCloudRadiusGem2; // mm^2
-	// cout << "ChargeCloudAreaGem2 in mm after GEMs " << ChargeCloudAreaGem2 << endl;
-	// hChargeCloudAreaAfterGEMs->Fill(ChargeCloudAreaGem2);
-
-
-	//
-	// check a circle randomly matching charge cloud to find pads hit
-	// digi pads
-	vector<int> vhitpadsAfterGEMsID;
-	vector<int> vhitpadsAfterGEMsRing;
-	vector<int> vhitpadsAfterGEMsPad;
-	vector<int> vhitpadsAfterGEMsPlane;
-	vector<double> vhitpadsAfterGEMsTime;
-	vector<double> vhitpadsAfterGEMsZDrift;
-	vector<int> vhitpadcentre;
-	vector<int> vhitpadgems;
-	int npoints = 1000; // sample 1k points in circle - could probably reduce this
-	if(SizevSmearedRHit>0){
-	  // for(Int_t Deltainc=0; Deltainc<SizevSmearedRHit; Deltainc++){
-	  for(Int_t Deltainc=0; Deltainc<1; Deltainc++){// only really care about any of the deltas to take as the circle centre
-	    
-	    double x0 = vSmearedXHit[Deltainc]*10.0;// convert from cm to mm 
-	    double y0 = vSmearedYHit[Deltainc]*10.0;// convert from cm to mm
-	    vhitpadcentre= GetPadLoadedQuick(x0,
-					     y0,
-					     hitz*1000.0,
-					     hReadoutPads);
-
-	    for(Int_t circleinc=0; circleinc<npoints; circleinc++){
-
-	      double theta = RandomVarCircle.Uniform(0,2.0*TMath::Pi()); 
-	      double radius = ChargeCloudRadiusGem2*TMath::Sqrt(RandomVarCircle.Uniform());
-	      
-	      double x = x0 + radius * TMath::Cos(theta);
-	      double y = y0 + radius * TMath::Sin(theta);
-	      
-	      // get hit pad in digi
-	      // GetPadLoaded works in mm
-	      vhitpadgems = GetPadLoadedQuick(x,
-					      y,
-					      hitz*1000.0,
-					      hReadoutPads);
-	      
-	      if(vhitpadgems[1]!=-999 && vhitpadgems[2]!=-999 && vhitpadgems[3]!=-999){
-		vhitpadsAfterGEMsID.push_back(vhitpadgems[0]);
-		vhitpadsAfterGEMsRing.push_back(vhitpadgems[1]);
-		vhitpadsAfterGEMsPad.push_back(vhitpadgems[2]);
-		vhitpadsAfterGEMsPlane.push_back(vhitpadgems[3]);
-		vhitpadsAfterGEMsTime.push_back(vSmearedDriftTimes[Deltainc]); // ns
-		vhitpadsAfterGEMsZDrift.push_back(vSmearedZDrift[Deltainc]/100.0); // convert z to gem into m
-	      }
-
-	      // cout << "circle  ring " << vhitpadgems[1] << " pad " << vhitpadgems[2]
-	      // 	 << " plane " << vhitpadgems[3] << endl;
-	      
-	      vhitpadgems.clear();
-	      
-	    }//circle points
-	    vhitpadcentre.clear();
-	  }// delta e for
-	}// if we have delta electrons
-
-	// remove duplicate pads for the text file
-	vector<int> vhitpadsAfterGEMsIDred;
-	vector<int> vhitpadsAfterGEMsRingred;
-	vector<int> vhitpadsAfterGEMsPadred;
-	vector<int> vhitpadsAfterGEMsPlanered;
-	vector<double> vhitpadsAfterGEMsTimered;
-	vector<double> vhitpadsAfterGEMsZDriftred;
-
-	std::unordered_set<int> seen;
-	std::vector<size_t> keep_indices;
-
-	for(size_t i=0; i<vhitpadsAfterGEMsID.size(); i++){
-	  if(seen.find(vhitpadsAfterGEMsID[i]) == seen.end()){
-	    seen.insert(vhitpadsAfterGEMsID[i]);
-	    keep_indices.push_back(i);
-	  }
-	}
-
-	auto filter_int = [&](std::vector<int>& v){
-	  std::vector<int> temp;
-	  for(size_t i : keep_indices) temp.push_back(v[i]);
-	  v=temp;
-	};
-	auto filter_double = [&](std::vector<double>& v){
-	  std::vector<double> temp;
-	  for(size_t i : keep_indices) temp.push_back(v[i]);
-	  v=temp;
-	};
-
-	filter_int(vhitpadsAfterGEMsID);
-	filter_int(vhitpadsAfterGEMsRing);
-	filter_int(vhitpadsAfterGEMsPad);
-	filter_int(vhitpadsAfterGEMsPlane);
-	filter_double(vhitpadsAfterGEMsTime);
-	filter_double(vhitpadsAfterGEMsZDrift);
-
-
-	// write out
-	// for(size_t i=0; i<vhitpadsAfterGEMsID.size(); i++){
-	//   TxtFileOut << "\t" << right << vhitpadsAfterGEMsTime[i] << "\t"
-	// 	      << right << energydepositedbyhit  << "\t"
-	// 	      << right << vhitpadsAfterGEMsRing[i] << "\t"
-	// 	      << right << vhitpadsAfterGEMsPad[i] << "\t"
-	// 	      << right << vhitpadsAfterGEMsPlane[i] << "\t"
-	// 	      << right << vhitpadsAfterGEMsZDrift[i] << "\t"
-	// 	      << endl; // convert z to gem in m
-	// }// loop of hit vector size
-
-	for(size_t i=0; i<vhitpadsAfterGEMsID.size(); i++){
-	  TxtFileOut << "\t" << right << vhitpadsAfterGEMsTime[i] << "\t"
-		     << right << energydepositedbyhit  << "\t"
-		     << right << hitx << "\t"
-		     << right << hity << "\t"
-		     << right << hitz << "\t"
-		     << right << vhitpadsAfterGEMsRing[i] << "\t"
-		     << right << vhitpadsAfterGEMsPad[i] << "\t"
-		     << right << vhitpadsAfterGEMsPlane[i] << "\t"
-		     << right << vhitpadsAfterGEMsZDrift[i] << "\t"
-		     << endl; // convert z to gem in m
-	}// loop of hit vector size
-       
-     }// hit loop
-     
-     EventCounter++;
-   } //------------------------------------------------------------ end event loop
- 
- cout << endl;
- 
- //============================================================================
- 
- 
- // CLOSE FILES
- TxtFileOut.close();
-
- 
- 
-    } //------------------------------------------------------------ end main function
-  
-
-vector<Double_t> CalcCharge(Double_t Edep, Double_t PathLength, Double_t GemGain){
-    // helium values from pdg table 33.5
-    Double_t He_density = 0.179; // mg/cm^3
-    Double_t He_Ex = 19.8; // eV
-    Double_t He_Ei = 24.6; // eV
-    Double_t He_Wi = 41.3; // eV
-    Double_t He_dEdx_MIP = 0.32; // 0.32 keV/cm
-    Double_t He_Np = 3.5; // cm^-1
-    Double_t He_Nt = 8.0; // cm^-1
-    // methane values from pdg table 33.5
-    Double_t CH4_density = 0.667; // mg/cm^3
-    Double_t CH4_Ex = 8.8; // eV
-    Double_t CH4_Ei = 12.6; // eV
-    Double_t CH4_Wi = 30.0; // eV
-    Double_t CH4_dEdx_MIP = 1.61; // 0.32 keV/cm
-    Double_t CH4_Np = 28.0; // cm^-1
-    Double_t CH4_Nt = 54.0; // cm^-1
-    
-    Double_t He_Frac = 0.7;//0.9;
-    Double_t CH4_Frac = 0.3;//0.1;
-    Double_t Mix_Nt = (He_Frac*He_Nt) + (CH4_Frac*CH4_Nt); // cm^-1
-    Double_t Mix_Wi = (He_Frac*He_Wi) + (CH4_Frac*CH4_Wi); // cm^-1
-    // cout << "Wi of mix " << Mix_Wi << endl;
-    
-    Double_t PathLengthIncm = PathLength*100.0; // assume g4 in [m]
-    // cout << "PathLengthincm " << PathLengthIncm << endl;
-    
-    Double_t EDepInkeV = Edep*1000000.0;
-    // cout << "EDep in keV " << EDepInkeV << endl;
-    
-    Double_t EDep_keVPercm = EDepInkeV/PathLengthIncm;
-    Double_t EDep_eVPercm = EDep_keVPercm*1000.0;
-    Double_t NDeltaElecPercm = EDep_eVPercm/Mix_Wi; // this is per cm
-    // cout << "NDeltaElec per cm " << NDeltaElecPercm << endl;
-    
-    Double_t NDeltaElec = NDeltaElecPercm * PathLengthIncm;
-    // cout << "NDeltaElec per path length " << NDeltaElec << endl;
-    
-    Double_t GainDoubleGem = GEMGain;
-    Double_t TotalElec = GainDoubleGem * NDeltaElec;
-    
-    Double_t ChargeElectronInfC = 1.60217662e-19/1.0e-15;
-    // Double_t Charge = NDeltaElec * ChargeElectronInfC;
-    Double_t Charge = TotalElec * ChargeElectronInfC;
-    
-    vector<Double_t> vreturn;
-    vreturn.push_back(Charge);
-    vreturn.push_back(NDeltaElec);
-    vreturn.push_back(TotalElec);
-    
-    return vreturn;
-  }
-  
-
-
-  
-  Double_t ZtoGEM(Double_t zpos){ // it is input in mm, m from g4 multiplied by 1000
-    
-    Double_t DistanceToGEM = -999.0;
-    if(zpos>=-250.0 && zpos<=-200.0)
-      DistanceToGEM = fabs(zpos - (-250.0));
-    if(zpos>-200.0 && zpos<=-150.0)
-      DistanceToGEM = fabs(zpos - (-150.0));
-    if(zpos>-150.0 && zpos<=-100.0)
-      DistanceToGEM = fabs(zpos - (-150.0));
-    if(zpos>-100.0 && zpos<=-50.0)
-      DistanceToGEM = fabs(zpos - (-50.0));
-    if(zpos>-50.0 && zpos<=0.0)
-      DistanceToGEM = fabs(zpos - (-50.0));
-    if(zpos>0.0 && zpos<=50.0)
-      DistanceToGEM = fabs(zpos - (50.0));
-    if(zpos>50.0 && zpos<=100.0)
-      DistanceToGEM = fabs(zpos - (50.0));
-    if(zpos>100.0 && zpos<=150.0)
-      DistanceToGEM = fabs(zpos - (150.0));
-    if(zpos>150.0 && zpos<=200.0)
-      DistanceToGEM = fabs(zpos - (150.0));
-    if(zpos>200.0 && zpos<=250.0)
-      DistanceToGEM = fabs(zpos - (250.0));
-    
-    return DistanceToGEM; // it is in mm
-  }
-  
-  // incCell 0 Z of readout is -0.24987;
-  // incCell 1 Z of readout is -0.15013;
-  // incCell 2 Z of readout is -0.14987;
-  // incCell 3 Z of readout is -0.0501305;
-  // incCell 4 Z of readout is -0.0498695;
-  // incCell 5 Z of readout is 0.0498695;
-  // incCell 6 Z of readout is 0.0501305;
-  // incCell 7 Z of readout is 0.14987;
-  // incCell 8 Z of readout is 0.15013;
-  // incCell 9 Z of readout is 0.24987;
+//==============================================================================
+// Drift distance (mm) from z (mm) to the TDIS readout plane of its drift volume.
+Double_t ZtoGEM(Double_t zpos, Int_t planeid){
+  return std::abs(zpos - ReadoutZ[planeid]);
+}
