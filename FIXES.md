@@ -1,0 +1,57 @@
+# TDIS merged-sample corrections
+
+Branch: `fix/tdis-merged-sample-20261201`, based on `c48d575`.
+The original merged text is a historical sample and is not repaired by these source changes.
+Full original inspection and regression outputs: `/w/halla-scshelf2102/tdis/shujie/merged_sample_test/`.
+
+## 1. Geometry and hit IDs
+
+- Match the TDIS geometry helper: 10 readouts, 21 rings across [50,150) mm, 122 pads/ring; even-ring pad 0 is centred at phi=0, odd rings shift half a pitch.
+- Return all three IDs by reference; wrap azimuthal indices and reject nonfinite/out-of-volume positions with invalid IDs instead of reusing the preceding hit.
+- Resize producer accumulators using geometry constants. Skip rejected hits before array access. Drift distances use the exact TDIS readout positions, including the 65 um offsets. Exact cathode ties go to the lower plane; positions beyond a readout face are excluded.
+- The legacy vector mapper delegates to the same analytic mapping. Update the polygon generator to the same counts and alternating stagger. Existing external pad ROOT files must be regenerated before use; the charge-sharing producer is not validated end to end here.
+
+Validation: exhaustive pad-centre/plane mapping and boundaries against the actual TDIS C++ helper; full simple-producer syntax check. Commands/results are recorded with the study regression artifacts. No sample regeneration.
+
+## 2. Beam-map axes and normalization
+
+- Build each conditional R histogram with ProjectionY at its z bin; allocate one histogram per actual z bin instead of a hard-coded 500-element array.
+- Include all regular physical radius bins in the z projection and all regular R bins in the energy projection. Remove the old edge-bin probability substitutions, which mixed probabilities with histogram rates. No undocumented edge suppression is applied.
+- The accidental hit mean is now the full physical R-z map integral. For the inspected H2 map this is 20375.114 hits/2 us, versus 9410.626 from the old truncated projection; these are hit counts, not electron-track counts. Empty z bins have zero selection probability.
+
+Validation: execute the actual production projection block on an asymmetric synthetic ROOT histogram and the saved H2 beam map; check axes, each conditional integral and total normalization. Full producer syntax passes. No merged sample regenerated.
+
+## 3. Common energy units
+
+- Keep all accumulators and largest-deposit comparisons in GeV, matching G4SBS MC hits. Convert sampled beam-histogram eV to GeV before either operation.
+- Convert the total energy to eV on both output paths, matching the documented text schema. POI/total is dimensionless and uses consistent units. Signal pT remains GeV/c; no momentum rescaling was needed in the producer.
+
+Validation: production conversion/output expressions evaluated for a 2 keV signal plus 1 keV beam deposit: total 3000 eV, POI fraction 2/3, signal remains the larger deposit. Full producer syntax passes. Original mixed-unit text cannot be repaired by one scale factor and is unchanged.
+
+## 4. Background configuration and launcher
+
+- Initialize all three Poisson means to zero; assign npiminus_pertdisevent to npiminus_avg, leaving the pi+ mean intact. Honor the runlists' end_config_file marker.
+- Fix the D2 pi- key spelling and move the pi- job-0 ROOT input out of the pi+ section into its proper stream. Existing numerical rate choices are preserved: H2 340/142/60 and D2 480/72/60 for p/pi+/pi-; no physics-rate retuning is inferred from the slides.
+- FarmDigi now accepts an event count with two arguments, resolves the producer directory from its own location, and requires OUT_DIR_WORK explicitly instead of defaulting to another user's output directory. IN_DIR_WORK remains an optional override; default event count/first index are 1000/0.
+
+Validation: execute the actual production parser on both runlists and an end-marker fixture; check all stream placements. A stub root executable verifies launcher argument forwarding for 1/2/3 arguments and refusal without an explicit output directory. Bash and producer syntax pass. No scheduler submission or ROOT digitisation run.
+
+Example for a later, separately requested generation:
+
+```sh
+OUT_DIR_WORK=/w/halla-scshelf2102/tdis/shujie/merged_sample_test/regenerated ./FarmDigi tdis_h2_runlist.txt 10000 0
+```
+
+At this revision the legacy model still integrated a pad over the accidental window and has limited truth fields. Readout gating, time-resolved pulse merging, contributor sidecars, background-rate retuning and a new production sample are separate follow-up work.
+
+## 5. Independent pi- input index (found during regeneration)
+
+The pi- loop called T_pim->GetEntry(ipip_global), despite incrementing and checking ipim_global. This repeated one pi- entry within a merged event and advanced with the pi+ rate. Use ipim_global for the pi- read, independently of pi+ and proton indices. A regression executes the actual chain-read expressions with deliberately different counters and verifies sequential pi- reads. Producer syntax passes. The first generated trial at 0b94485 is retained as superseded and must not be used as the final corrected benchmark; regenerate with this correction.
+
+## 6. Same-pad pulses in DigiSimpleFarm
+
+Set `pad_gap_ns 200` before `end_config_file` in the runlist. The default is 200 ns for 80 ns shaping when the key is omitted. Use 350 ns for the studied 160 ns shaping setting, or 0 to keep each positive deposit separate.
+
+After applying event offsets and drift, group all sources together by (plane, ring, pad). Each pulse includes arrivals in [first arrival, first arrival + gap). Later hits do not extend the window. The text format keeps its 11 columns and now contains one row per pulse. A pad may appear several times in a frame, in arrival order. Count distinct pad addresses for occupancy.
+
+The time column is the energy-weighted arrival time in ns. Total energy is the sum in eV, and the POI fraction is the signal-proton share of this pulse. PID, position and geometric drift come from the largest POI deposit if present, otherwise from the largest deposit. This approximates pulse formation before output. The gap applies to window starts, so two energy-weighted output times can be closer than the configured gap.

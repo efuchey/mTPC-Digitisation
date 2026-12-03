@@ -1,3 +1,9 @@
+#include <iostream>
+#include <TH2Poly.h>
+#include <TMath.h>
+#include <TCanvas.h>
+
+using namespace std;
 
 void Arc(int n, double a0, double a, double r, double *px, double *py);
 
@@ -5,7 +11,7 @@ TH2Poly* MakeStaggeredPads(){
 
   Double_t OuterRadius = 150.00;//mm
   Double_t InnerRadius = 50.00;
-  Double_t RingWidth = 5.00;
+  Double_t RingWidth = 100.0/21; // Match TDIS radial rows.
   cout << endl << "We have input Inner Radius " << InnerRadius
        << "mm, outer radius " << OuterRadius << "mm, and RingWidth "
        << RingWidth << "mm" << endl;
@@ -15,7 +21,7 @@ TH2Poly* MakeStaggeredPads(){
   cout << "The resulting number of rings is " << nRings <<
     " and the new ring width is " << RingWidth << endl;
 
-  Int_t nPads = 120;
+  Int_t nPads = 122;
   cout << "We have input " << nPads << " pads per ring" << endl
        << endl;
 
@@ -64,7 +70,7 @@ TH2Poly* MakeStaggeredPads(){
     // for(Int_t pInc=0; pInc<2; pInc++){
       // cout << "On pad " << pInc << endl << endl;
 
-      Double_t FirstAngleIn = -1.0*AngleSubtendedIn/2.0 + (pInc*1.00)*AngleSubtendedIn + (rInc*1.0)*AngleSubtendedIn/2.0;
+      Double_t FirstAngleIn = -1.0*AngleSubtendedIn/2.0 + (pInc*1.00)*AngleSubtendedIn + ((rInc%2)*1.0)*AngleSubtendedIn/2.0;
       // cout << "First angle in " << FirstAngleIn << endl;
 
       Double_t FirstXIn = 0.0 + RIn*TMath::Sin(AngleSubtendedIn);
@@ -90,7 +96,7 @@ TH2Poly* MakeStaggeredPads(){
       // cout << "FirstXIn " << FirstXIn << endl;
       // cout << "FirstYIn " << FirstYIn << endl << endl;
 
-      Double_t FirstAngleOut = -1.0*AngleSubtendedOut/2.0 + (pInc*1.00)*AngleSubtendedOut + (rInc*1.0)*AngleSubtendedOut/2.0;
+      Double_t FirstAngleOut = -1.0*AngleSubtendedOut/2.0 + (pInc*1.00)*AngleSubtendedOut + ((rInc%2)*1.0)*AngleSubtendedOut/2.0;
       Double_t FirstXOut = 0.0 + ROut*TMath::Sin(AngleSubtendedOut);
       Double_t FirstYOut = ROut - ROut*(1.0-TMath::Cos(AngleSubtendedOut));
       // cout << "FirstAngleOut " << FirstAngleOut << endl;
