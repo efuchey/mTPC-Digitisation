@@ -83,12 +83,18 @@ void BeamBackground_mTPC(const char *inputfilename = "tdis_h2_beambkgd.txt",
   TH2D *h2D_mTPChits_EvR = new TH2D("h2D_mTPChits_EvR", "mTPC hits;R (m);Edep (eV)", 200, 0.05, 0.15, 180, edep_bins);
   TH2D *h2D_mTPChits_EvZ = new TH2D("h2D_mTPChits_EvZ", "mTPC hits;R (m);Edep (eV)", 500,-0.25, 0.25, 180, edep_bins);
   
-  TH1D *h1_mTPChits_rhit_electrons = new TH1D("h1_mTPChits_rhit_electrons", "mTPC hits;R (m)", 1000, 0.05, 0.15);
-  TH1D *h1_mTPChits_zhit_electrons = new TH1D("h1_mTPChits_zhit_electrons", "mTPC hits;Z (m)", 2500,-0.25, 0.25);
+  TH1D *h1_mTPChits_rhit_electrons = new TH1D("h1_mTPChits_rhit_electrons", "mTPC hits, electrons;R (m)", 1000, 0.05, 0.15);
+  TH1D *h1_mTPChits_zhit_electrons = new TH1D("h1_mTPChits_zhit_electrons", "mTPC hits, electrons;Z (m)", 2500,-0.25, 0.25);
   TH1D *h1_mTPChits_edep_electrons = new TH1D("h1_mTPChits_edep_electrons", "mTPC hits, electrons;Edep (eV)", 180, edep_bins);
   TH2D *h2D_mTPChits_RvZ_electrons = new TH2D("h2D_mTPChits_RvZ_electrons", "mTPC hits, electrons;z (m);R (m)", 500, -0.25, 0.25, 200, 0.05, 0.15);
   TH2D *h2D_mTPChits_EvR_electrons = new TH2D("h2D_mTPChits_EvR_electrons", "mTPC hits, electrons;R (m);Edep (eV)", 200, 0.05, 0.15, 180, edep_bins);
   TH2D *h2D_mTPChits_EvZ_electrons = new TH2D("h2D_mTPChits_EvZ_electrons", "mTPC hits, electrons;z (m);Edep (eV)", 500,-0.25, 0.25, 180, edep_bins);
+
+  TH2D *h1_mTPChits_PThitVmotherPID_electrons = new TH2D("h1_mTPChits_PThitVmotherPID_electrons", "mTPC hits, electrons;p_{T} (GeV/c);Mother PID: 0 - e, 1 - %pi, 2 - p, 3 - other", 120, p_bins, 4, 0, 4);
+  TH2D *h1_mTPChits_PThitVRhit_electrons = new TH2D("h1_mTPChits_PThitVRhit_electrons", "mTPC hits, electrons;p_{T} (GeV/c);R_{hit} (m)", 120, p_bins, 150, 0, 0.15);
+  TH2D *h1_mTPChits_PThitVElectronRvtx_electrons = new TH2D("h1_mTPChits_PThitVElectronRvtx_electrons", "mTPC hits, electrons;p_{T} (GeV/c);Electron R_{vtx} (m)", 120, p_bins, 150, 0, 0.15);
+  TH2D *h1_mTPChits_PThitVElectronZvtx_electrons = new TH2D("h1_mTPChits_PThitVElectronZVtx_electrons", "mTPC hits, electrons;p_{T} (GeV/c);Electron Z_{vtx} (m)", 120, p_bins, 500, -0.5, 0.5);
+  TH2D *h1_mTPChits_PThitVElectronPTvtx_electrons = new TH2D("h1_mTPChits_PThitVElectronPTVtx_electrons", "mTPC hits, electrons;p_{T} (GeV/c);Electron P_{T, vtx} (GeV/c)", 120, p_bins, 120, p_bins);
   
   TH1D *h1_mTPChits_rhit_module[10];
   TH1D *h1_mTPChits_zhit_module[10];
@@ -133,7 +139,10 @@ void BeamBackground_mTPC(const char *inputfilename = "tdis_h2_beambkgd.txt",
   // double otrid_e;
   // double p_electron;
   // double theta_electron;
-  // double p_hit;
+  double pt_hit;
+
+  int otrid_e;
+  int partflag;
   
   TObjArray *fileElements=C->GetListOfFiles();
   TIter next(fileElements);
@@ -189,6 +198,23 @@ void BeamBackground_mTPC(const char *inputfilename = "tdis_h2_beambkgd.txt",
 	  h2D_mTPChits_RvZ_electrons->Fill(Z_hit, R_hit);
 	  h2D_mTPChits_EvR_electrons->Fill(R_hit, weight);
 	  h2D_mTPChits_EvZ_electrons->Fill(Z_hit, weight);
+
+	  pt_hit = sqrt( T1->SBS_mTPC_hit_px->at(i)*T1->SBS_mTPC_hit_px->at(i) +
+			 T1->SBS_mTPC_hit_py->at(i)*T1->SBS_mTPC_hit_py->at(i) );// +
+	  //			T1->SBS_mTPC_hit_pz->at(i)*T1->SBS_mTPC_hit_pz->at(i) 
+	  partflag = 3;
+	  otrid_e = T1->SBS_mTPC_hit_otridx->at(i);
+	  if( fabs( T1->OTrack_PID->at(otrid_e) )==11 )partflag = 0;
+	  if( fabs( T1->OTrack_PID->at(otrid_e) )==211 )partflag = 1;
+	  if( fabs( T1->OTrack_PID->at(otrid_e) )==2212 )partflag = 2;
+	  
+	  h1_mTPChits_PThitVmotherPID_electrons->Fill(pt_hit, partflag);
+	  h1_mTPChits_PThitVRhit_electrons->Fill(pt_hit, R_hit);
+	  if(partflag==0){
+	    h1_mTPChits_PThitVElectronRvtx_electrons->Fill(pt_hit, sqrt( T1->OTrack_posx->at(otrid_e)*T1->OTrack_posx->at(otrid_e) + T1->OTrack_posy->at(otrid_e)*T1->OTrack_posy->at( otrid_e) ) );
+	    h1_mTPChits_PThitVElectronZvtx_electrons->Fill(pt_hit, T1->OTrack_posz->at(otrid_e));
+	    h1_mTPChits_PThitVElectronPTvtx_electrons->Fill(pt_hit, sqrt( T1->OTrack_momx->at(otrid_e)*T1->OTrack_momx->at(otrid_e) + T1->OTrack_momy->at(otrid_e)*T1->OTrack_momy->at( otrid_e ) ) );
+	  }
 
 #endif
 	  h1_mTPChits_rhit_electrons_module[module]->Fill(R_hit);
