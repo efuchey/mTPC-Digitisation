@@ -167,4 +167,6 @@ npiminus_pertdisevent 60
 # Group deposits on each pad within this interval from its first arrival (ns).
 pad_gap_ns 200
 
+# 1: delta rays (descendants) of the signal proton count as signal; 0: only proton steps.
+signal_includes_secondaries 1
 end_config_file

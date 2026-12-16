@@ -35,9 +35,11 @@ inline std::vector<PadPulse> CombinePadSignals(std::vector<PadDeposit>& hits, do
     pulse.time_ns += hit.energy_GeV * hit.time_ns;
     if (hit.poi) pulse.poi_energy_GeV += hit.energy_GeV;
 
-    // PID and position refer to one real deposit; prefer a POI proton when present.
+    // PID and position refer to one real deposit; prefer a POI proton when present,
+    // then any POI deposit (e.g. a delta ray of the signal proton), then the largest.
     auto& rep = pulse.representative;
-    if ((hit.poi && !rep.poi) || (hit.poi == rep.poi && hit.energy_GeV > rep.energy_GeV))
+    auto rank = [](const PadDeposit& d) { return 2 * (d.poi && d.pid == 2212) + d.poi; };
+    if (rank(hit) > rank(rep) || (rank(hit) == rank(rep) && hit.energy_GeV > rep.energy_GeV))
       rep = hit;
   }
   // Deposited energy is proportional to charge in this simple digitizer.

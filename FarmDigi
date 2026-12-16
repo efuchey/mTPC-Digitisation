@@ -6,13 +6,20 @@
 #PBS -l walltime=400:00:00
 
 
-# Usage: OUT_DIR_WORK=/your/output FarmDigi runlist.txt [events [first_event]]
-if (( $# < 1 || $# > 3 )); then
-    echo "Usage: OUT_DIR_WORK=/your/output $0 runlist.txt [events [first_event]]" >&2
+# Usage: OUT_DIR_WORK=/your/output FarmDigi runlist.txt [events [first_event [simple|share]]]
+#   simple = DigiSimpleFarm (one pad per hit, default)
+#   share  = FarmDigiChargeShare (diffusion + charge sharing between pads)
+if (( $# < 1 || $# > 4 )); then
+    echo "Usage: OUT_DIR_WORK=/your/output $0 runlist.txt [events [first_event [simple|share]]]" >&2
     exit 2
 fi
 NEVENTS=${2:-1000}
 FIRSTEV=${3:-0}
+MODE=${4:-simple}
+if [[ "$MODE" != simple && "$MODE" != share ]]; then
+    echo "Mode must be simple or share, not '$MODE'" >&2
+    exit 2
+fi
 SIMDIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 IN_DIR_WORK=${IN_DIR_WORK:-$SIMDIR}
 : "${OUT_DIR_WORK:?Set OUT_DIR_WORK to your output directory}"
@@ -20,4 +27,10 @@ INFILE=$1
 [[ "$INFILE" = /* ]] || INFILE="$IN_DIR_WORK/$INFILE"
 mkdir -p "$OUT_DIR_WORK"
 cd "$SIMDIR" || exit 1
+if [[ "$MODE" == share ]]; then
+    # '+' compiles with ACLiC (about 6x faster than interpreted). Compile once before
+    # submitting many jobs, so that parallel jobs do not compile at the same time:
+    #   root -b -q -e '.L FarmDigiChargeShare.cpp+'
+    exec root -b -q "FarmDigiChargeShare.cpp+(\"$INFILE\", \"$OUT_DIR_WORK\", $NEVENTS, $FIRSTEV)"
+fi
 exec root -b -q "DigiSimpleFarm.cpp(\"$INFILE\", \"$OUT_DIR_WORK\", $NEVENTS, $FIRSTEV)"

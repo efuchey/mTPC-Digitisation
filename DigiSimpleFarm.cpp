@@ -31,6 +31,7 @@
 #include <cmath>
 #include <stdexcept>
 #include "PadPulses.h"
+#include "SignalTracks.h"
 
 using namespace std;
 
@@ -64,6 +65,7 @@ void DigiSimpleFarm(const char* filelist, const char* outpath, const Int_t Neven
   // cout << "testing id " << id << endl;
   // Int_t EvStart=id;
   double pad_gap_ns = 200.;  // Same-pad arrival window for 80 ns SAMPA shaping.
+  bool signal_secondaries = true;  // Count delta rays of the signal proton as signal.
 
   //Read the file list:
   ifstream configfile(filelist);
@@ -72,9 +74,9 @@ void DigiSimpleFarm(const char* filelist, const char* outpath, const Int_t Neven
   TChain *C_pip = new TChain("T");
   TChain *C_pim = new TChain("T");
   TFile* f_beam;
-  Int_t nprotons_avg = 0;
-  Int_t npiplus_avg = 0;
-  Int_t npiminus_avg = 0;
+  Int_t nprotons_avg = -1;  // must be set in the runlist
+  Int_t npiplus_avg = -1;
+  Int_t npiminus_avg = -1;
   TH2D* h2D_mTPChits_EvR_electrons;
   TH2D* h2D_mTPChits_RvZ_electrons;
   TH1D* h1_mTPChits_E_electrons;
@@ -142,6 +144,13 @@ void DigiSimpleFarm(const char* filelist, const char* outpath, const Int_t Neven
           pad_gap_ns = value.Atof();
         }
 
+        if (skey == "signal_includes_secondaries") {
+          TString value = ((TObjString*) (*tokens)[1])->GetString();
+          if (value != "0" && value != "1")
+            throw std::invalid_argument("signal_includes_secondaries must be 0 or 1");
+          signal_secondaries = (value == "1");
+        }
+
 	if( skey == "nprotons_pertdisevent" ){
 	  TString stemp = ( (TObjString*) (*tokens)[1] )->GetString();
 	  nprotons_avg = stemp.Atoi();
@@ -160,6 +169,9 @@ void DigiSimpleFarm(const char* filelist, const char* outpath, const Int_t Neven
       }
     }
   }
+  if (nprotons_avg < 0 || npiplus_avg < 0 || npiminus_avg < 0)
+    throw std::invalid_argument(Form("%s must set nprotons_pertdisevent, npiplus_pertdisevent "
+                                     "and npiminus_pertdisevent", filelist));
   
   
   //============================================================================
@@ -291,7 +303,8 @@ void DigiSimpleFarm(const char* filelist, const char* outpath, const Int_t Neven
   // Variables outside loop
   //------------------------------------------------------------ start event loop
   // for TDIS events, Set "ProtonOfInterest" flag to true!
-  for(Int_t ev_poi=0; ev_poi<Nevents; ev_poi++){
+  // Stop at the end of the signal chain instead of re-reading its last entry.
+  for(Int_t ev_poi=0; ev_poi<Nevents && EvStart+ev_poi<NEventsChain; ev_poi++){
     Goodevent = false;
     T_poi->GetEntry(EvStart+ev_poi);
     if (ev_poi % 100 == 0) cout << ev_poi << "/" << NEventsChain << endl;
@@ -302,7 +315,8 @@ void DigiSimpleFarm(const char* filelist, const char* outpath, const Int_t Neven
     }
     
     //Int_t evid = EvStart+;
-    TxtFileOut << "Event " << right << ev_poi << "\n";
+    // Global signal-chain entry, so frames from different jobs stay distinct and traceable.
+    TxtFileOut << "Event " << right << EvStart+ev_poi << "\n";
     // TxtFileOut << "Event " << right << i << "\n";
      
     // for acqu
@@ -331,6 +345,8 @@ void DigiSimpleFarm(const char* filelist, const char* outpath, const Int_t Neven
       const int channel = (planeid * nRings + ringid) * nPads + padid;
       pad_hits[channel].push_back({TotalTime, energy_GeV, pid, poi, hitx, hity, hitz, ztogem});
     };
+    const std::set<int> signal_tracks = SignalTracks(
+        *T_poi->SBS_mTPC_hit_trid, *T_poi->SBS_mTPC_hit_mid, *T_poi->SBS_mTPC_hit_pid, signal_secondaries);
     for(int hitinc = 0; hitinc<T_poi->SBS_mTPC_hit_nhits; hitinc++){
       
       hitx =  (*(T_poi->SBS_mTPC_hit_xhitg))[hitinc];
@@ -353,7 +369,8 @@ void DigiSimpleFarm(const char* filelist, const char* outpath, const Int_t Neven
 
       
       const int hit_pid = (*T_poi->SBS_mTPC_hit_pid)[hitinc];
-      add_hit((*T_poi->SBS_mTPC_hit_edep)[hitinc], hit_pid, hit_pid == 2212);
+      add_hit((*T_poi->SBS_mTPC_hit_edep)[hitinc], hit_pid,
+              signal_tracks.count((*T_poi->SBS_mTPC_hit_trid)[hitinc]) > 0);
     }// tdis  hit loop
 
     nprotons_gen = RandomVar.Poisson(nprotons_avg);
